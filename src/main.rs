@@ -1,42 +1,67 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
+use std::fs;
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
 use zbus::blocking::Connection;
 
-/// Configuration for a specific keyboard.
-struct KeyboardConfig {
+/// Device level 1 configuration from the YAML file
+#[derive(Debug, Deserialize, Serialize, Clone)]
+struct DeviceConfig {
     mac: String,  // MAC address in "XX:XX:XX:XX:XX:XX" format
-    name: String, // Friendly name of the keyboard
+    name: String, // Friendly name of the device
+}
+
+/// Root configuration structure for the YAML file.
+#[derive(Debug, Deserialize, Serialize)]
+struct DevicesConfig {
+    devices: Vec<DeviceConfig>,
+}
+
+/// Load device configurations from the YAML file.
+fn load_devices_configs() -> Result<Vec<DeviceConfig>, Box<dyn std::error::Error>> {
+    let config_content = fs::read_to_string("devices.yaml")
+        .map_err(|e| format!("Failed to read devices.yaml: {}", e))?;
+
+    let config: DevicesConfig = serde_yml::from_str(&config_content)
+        .map_err(|e| format!("Failed to parse devices.yaml: {}", e))?;
+
+    Ok(config.devices)
 }
 
 fn main() -> zbus::Result<()> {
-    // Define the keyboards to monitor.
-    // Add or remove entries as needed.
-    let keyboards = vec![
-        KeyboardConfig {
-            mac: "AA:BB:CC:DD:EE:FF".to_string(),
-            name: "Logitech K380s".to_string(),
-        },
-        KeyboardConfig {
-            mac: "99:88:77:66:55:44".to_string(),
-            name: "AK820 MS5.0 Keyboard".to_string(),
-        },
-        KeyboardConfig {
-            mac: "11:22:33:44:55:66".to_string(),
-            name: "M720 Triathlon".to_string(),
-        },
-    ];
+    // Load devices configurations from YAML file
+    let devices = match load_devices_configs() {
+        Ok(configs) => configs,
+        Err(e) => {
+            eprintln!("Error loading devices configurations: {}", e);
+            eprintln!(
+                "Make sure devices.yaml exists in the current directory with the correct format."
+            );
+            std::process::exit(1);
+        }
+    };
+
+    if devices.is_empty() {
+        eprintln!("No devices configured in devices.yaml");
+        std::process::exit(1);
+    }
+
+    println!("Loaded {} devices(s) from configuration:", devices.len());
+    for kb in &devices {
+        println!("  - {} ({})", kb.name, kb.mac);
+    }
 
     let connection = Connection::system()?;
     let mut previous_states: HashMap<String, bool> = HashMap::new();
 
-    println!("Monitoring Bluetooth keyboard connections...");
+    println!("Monitoring Bluetooth devices connections...");
 
     // Main event loop to monitor device connections
     loop {
-        for kb in &keyboards {
+        for kb in &devices {
             let device_path = format!("/org/bluez/hci0/dev_{}", kb.mac.replace(':', "_"));
 
             // Create a proxy for the specific device
