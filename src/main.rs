@@ -1,8 +1,12 @@
+mod battery;
+mod notification;
+
+use battery::{query_battery_percentage, BatteryCache};
+use notification::{send_notification, trigger_waybar_refresh};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::process::Command;
 use std::thread;
 use std::time::Duration;
 use zbus::blocking::Connection;
@@ -56,8 +60,10 @@ fn main() -> zbus::Result<()> {
 
     let connection = Connection::system()?;
     let mut previous_states: HashMap<String, bool> = HashMap::new();
+    let mut battery_cache = BatteryCache::new();
 
     println!("Monitoring Bluetooth devices connections...");
+    println!("[Battery Cache] Initialized with 15-minute timeout");
 
     // Main event loop to monitor device connections
     loop {
@@ -78,8 +84,30 @@ fn main() -> zbus::Result<()> {
 
                 // Only notify if state has changed
                 if connected != previous_state {
+                    // Handle battery percentage
+                    let battery_text = if connected {
+                        // Device connected - query battery or use cache
+                        let battery_percentage = battery_cache.get(&kb.mac).or_else(|| {
+                            // Cache miss or expired - query from device
+                            let percentage = query_battery_percentage(&connection, &kb.mac, &kb.name);
+                            if let Some(pct) = percentage {
+                                battery_cache.update(kb.mac.clone(), pct);
+                            }
+                            percentage
+                        });
+
+                        match battery_percentage {
+                            Some(pct) => format!(" (Battery: {}%)", pct),
+                            None => String::new(),
+                        }
+                    } else {
+                        // Device disconnected - remove from cache
+                        battery_cache.remove(&kb.mac);
+                        String::new()
+                    };
+
                     let msg_text = if connected {
-                        format!("{} Connected!", kb.name)
+                        format!("{} Connected!{}", kb.name, battery_text)
                     } else {
                         format!("{} disconnected", kb.name)
                     };
@@ -92,50 +120,20 @@ fn main() -> zbus::Result<()> {
                         format!("{}/.scripts/keyboard-google-ai-off.jpeg", home_dir)
                     };
 
-                    println!("{}", msg_text);
+                    println!("[Device] {}", msg_text);
 
-                    // Send desktop notification using notify-send.
-                    Command::new("notify-send")
-                        .arg("-u")
-                        .arg("low")
-                        .arg("-i")
-                        .arg(&icon_path)
-                        .arg("-t")
-                        .arg(if connected { "500" } else { "1800" })
-                        .arg("-h")
-                        .arg("string:x-dunst-stack-tag:wireless-keyboard")
-                        .arg(&msg_text)
-                        .spawn()
-                        .expect("Failed to execute notify-send");
+                    let timeout_ms = if connected { 500 } else { 1800 };
 
-                    // Send SIGRTMIN+19 to waybar to trigger a refresh.
-                    Command::new("pkill")
-                        .arg("-SIGRTMIN+19")
-                        .arg("waybar")
-                        .spawn()
-                        .expect("Failed to execute pkill waybar");
+                    // Send desktop notification
+                    send_notification(&msg_text, &icon_path, timeout_ms);
+                    trigger_waybar_refresh();
 
                     // Replicate the original script's loop for "Connected" messages.
                     if connected {
                         let end_time = std::time::Instant::now() + Duration::from_secs(4);
                         while std::time::Instant::now() < end_time {
-                            Command::new("notify-send")
-                                .arg("-u")
-                                .arg("low")
-                                .arg("-i")
-                                .arg(&icon_path)
-                                .arg("-t")
-                                .arg("500")
-                                .arg("-h")
-                                .arg("string:x-dunst-stack-tag:wireless-keyboard")
-                                .arg(&msg_text)
-                                .spawn()
-                                .expect("Failed to execute notify-send in loop");
-                            Command::new("pkill")
-                                .arg("-SIGRTMIN+19")
-                                .arg("waybar")
-                                .spawn()
-                                .expect("Failed to execute pkill waybar in loop");
+                            send_notification(&msg_text, &icon_path, 500);
+                            trigger_waybar_refresh();
                             thread::sleep(Duration::from_millis(100));
                         }
                     }

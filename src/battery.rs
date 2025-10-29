@@ -1,0 +1,134 @@
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+use zbus::blocking::Connection;
+
+/// Cache timeout duration - 15 minutes
+pub const BATTERY_CACHE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// Battery information for a device
+#[derive(Debug, Clone)]
+pub struct BatteryInfo {
+    pub percentage: u8,
+    pub cached_at: Instant,
+}
+
+impl BatteryInfo {
+    /// Check if the cached battery info is still valid
+    pub fn is_valid(&self) -> bool {
+        self.cached_at.elapsed() < BATTERY_CACHE_TIMEOUT
+    }
+}
+
+/// Battery cache for all monitored devices
+pub struct BatteryCache {
+    cache: HashMap<String, BatteryInfo>,
+}
+
+impl BatteryCache {
+    /// Create a new empty battery cache
+    pub fn new() -> Self {
+        Self {
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Get battery percentage for a device (if cached and valid)
+    pub fn get(&self, mac: &str) -> Option<u8> {
+        self.cache.get(mac).and_then(|info| {
+            if info.is_valid() {
+                Some(info.percentage)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Update battery percentage for a device
+    pub fn update(&mut self, mac: String, percentage: u8) {
+        println!(
+            "[Battery Cache] Updated {} -> {}%",
+            mac, percentage
+        );
+        self.cache.insert(
+            mac,
+            BatteryInfo {
+                percentage,
+                cached_at: Instant::now(),
+            },
+        );
+    }
+
+    /// Remove a device from cache (e.g., when disconnected)
+    pub fn remove(&mut self, mac: &str) {
+        if self.cache.remove(mac).is_some() {
+            println!("[Battery Cache] Removed {} (device disconnected)", mac);
+        }
+    }
+}
+
+/// Query battery percentage from a Bluetooth device via D-Bus
+///
+/// Returns `None` if the device doesn't support battery reporting or if query fails
+pub fn query_battery_percentage(
+    connection: &Connection,
+    mac: &str,
+    device_name: &str,
+) -> Option<u8> {
+    let device_path = format!("/org/bluez/hci0/dev_{}", mac.replace(':', "_"));
+
+    // Try Method 1: Battery1 interface (standard BlueZ battery interface)
+    // Sometimes the Battery1 interface takes a moment to become available after connection
+    // So we'll retry multiple times with increasing delays
+    let retry_delays = [0, 500, 1000, 1500, 2000]; // milliseconds
+
+    for (attempt, &delay) in retry_delays.iter().enumerate() {
+        if delay > 0 {
+            if attempt == 1 {
+                println!("[Battery] {} ({}) waiting for Battery1 interface...", device_name, mac);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+
+        if let Ok(battery_proxy) = zbus::blocking::Proxy::new(
+            connection,
+            "org.bluez",
+            device_path.clone(),
+            "org.bluez.Battery1",
+        ) {
+            if let Ok(percentage) = battery_proxy.get_property::<u8>("Percentage") {
+                if attempt > 0 {
+                    println!("[Battery] Battery1 interface became available after {}ms", delay);
+                }
+                println!(
+                    "[Battery] {} ({}) battery level: {}% (via Battery1)",
+                    device_name, mac, percentage
+                );
+                return Some(percentage);
+            }
+        }
+    }
+
+    // Try Method 2: Check Device1 interface for Battery property
+    // Some devices expose battery info directly on the Device1 interface
+    if let Ok(device_proxy) = zbus::blocking::Proxy::new(
+        connection,
+        "org.bluez",
+        device_path.clone(),
+        "org.bluez.Device1",
+    ) {
+        // Try to get "Percentage" property directly
+        if let Ok(percentage) = device_proxy.get_property::<u8>("Percentage") {
+            println!(
+                "[Battery] {} ({}) battery level: {}% (via Device1.Percentage)",
+                device_name, mac, percentage
+            );
+            return Some(percentage);
+        }
+    }
+
+    println!(
+        "[Battery] {} ({}) does not expose battery information via BlueZ",
+        device_name, mac
+    );
+    None
+}
