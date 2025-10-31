@@ -1,15 +1,21 @@
 mod battery;
 mod notification;
 
-use battery::{query_battery_percentage, BatteryCache};
+use battery::{query_battery_percentage, BatteryCache, BATTERY_REFRESH_INTERVAL};
+use chrono::Local;
 use notification::{send_notification, trigger_waybar_refresh};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zbus::blocking::Connection;
+
+/// Get current timestamp formatted for logging
+fn timestamp() -> String {
+    Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
 
 /// Device level 1 configuration from the YAML file
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -61,12 +67,62 @@ fn main() -> zbus::Result<()> {
     let connection = Connection::system()?;
     let mut previous_states: HashMap<String, bool> = HashMap::new();
     let mut battery_cache = BatteryCache::new();
+    let mut last_battery_refresh = Instant::now();
 
-    println!("Monitoring Bluetooth devices connections...");
-    println!("[Battery Cache] Initialized with 15-minute timeout");
+    println!("[{}] Monitoring Bluetooth devices connections...", timestamp());
+    println!("[{}] [Battery Cache] Initialized with 15-minute timeout", timestamp());
+    println!("[{}] [Battery Refresh] Periodic refresh enabled (interval: {} minutes)", timestamp(), BATTERY_REFRESH_INTERVAL.as_secs() / 60);
 
     // Main event loop to monitor device connections
     loop {
+        // Periodic battery refresh for connected devices (parallel using threads)
+        if last_battery_refresh.elapsed() >= BATTERY_REFRESH_INTERVAL {
+            println!("[{}] [Battery Refresh] Starting periodic battery refresh for connected devices (parallel)", timestamp());
+
+            // Collect connected devices first
+            let mut connected_devices = Vec::new();
+            for kb in &devices {
+                let device_path = format!("/org/bluez/hci0/dev_{}", kb.mac.replace(':', "_"));
+                if let Ok(device_proxy) = zbus::blocking::Proxy::new(
+                    &connection,
+                    "org.bluez",
+                    device_path,
+                    "org.bluez.Device1",
+                ) {
+                    if let Ok(connected) = device_proxy.get_property::<bool>("Connected") {
+                        if connected {
+                            connected_devices.push(kb.clone());
+                        }
+                    }
+                }
+            }
+
+            // Spawn threads to query battery in parallel
+            let handles: Vec<_> = connected_devices
+                .into_iter()
+                .map(|device| {
+                    thread::spawn(move || {
+                        // Each thread creates its own D-Bus connection
+                        if let Ok(conn) = Connection::system() {
+                            if let Some(percentage) = query_battery_percentage(&conn, &device.mac, &device.name) {
+                                return Some((device.mac.clone(), percentage));
+                            }
+                        }
+                        None
+                    })
+                })
+                .collect();
+
+            // Collect results and update cache
+            for handle in handles {
+                if let Ok(Some((mac, percentage))) = handle.join() {
+                    battery_cache.update(mac, percentage);
+                }
+            }
+
+            last_battery_refresh = Instant::now();
+            println!("[{}] [Battery Refresh] Periodic refresh completed", timestamp());
+        }
         for kb in &devices {
             let device_path = format!("/org/bluez/hci0/dev_{}", kb.mac.replace(':', "_"));
 
@@ -120,7 +176,7 @@ fn main() -> zbus::Result<()> {
                         format!("{}/.scripts/keyboard-google-ai-off.jpeg", home_dir)
                     };
 
-                    println!("[Device] {}", msg_text);
+                    println!("[{}] [Device] {}", timestamp(), msg_text);
 
                     let timeout_ms = if connected { 500 } else { 1800 };
 

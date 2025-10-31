@@ -7,6 +7,9 @@ release:
 run:
     ./target/debug/keyboard-bluetooth-monitor
 
+runr:
+    ./target/release/keyboard-bluetooth-monitor
+
 inspect:
     cargo build --bin inspect_device
 
