@@ -3,18 +3,54 @@ mod notification;
 
 use battery::{query_battery_percentage, BatteryCache, BATTERY_REFRESH_INTERVAL};
 use chrono::Local;
+use clap::Parser;
 use notification::{send_notification, trigger_waybar_refresh};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 use zbus::blocking::Connection;
 
+/// Global verbose flag
+static VERBOSE: OnceLock<bool> = OnceLock::new();
+
+/// Check if verbose mode is enabled
+pub fn is_verbose() -> bool {
+    *VERBOSE.get().unwrap_or(&false)
+}
+
+/// CLI Arguments
+#[derive(Parser, Debug)]
+#[command(name = "keyboard-bluetooth-monitor")]
+#[command(about = "Monitor Bluetooth device connections and battery levels", long_about = None)]
+struct Args {
+    /// Enable verbose logging
+    #[arg(short, long)]
+    verbose: bool,
+}
+
 /// Get current timestamp formatted for logging
 fn timestamp() -> String {
     Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// Log message (always shown) - outputs to stderr
+macro_rules! log {
+    ($($arg:tt)*) => {
+        eprintln!("[{}] {}", timestamp(), format!($($arg)*))
+    };
+}
+
+/// Log verbose message (only shown with --verbose flag) - outputs to stderr
+macro_rules! log_verbose {
+    ($($arg:tt)*) => {
+        if is_verbose() {
+            eprintln!("[{}] {}", timestamp(), format!($($arg)*))
+        }
+    };
 }
 
 /// Device level 1 configuration from the YAML file
@@ -42,6 +78,10 @@ fn load_devices_configs() -> Result<Vec<DeviceConfig>, Box<dyn std::error::Error
 }
 
 fn main() -> zbus::Result<()> {
+    // Parse CLI arguments
+    let args = Args::parse();
+    VERBOSE.set(args.verbose).unwrap();
+
     // Load devices configurations from YAML file
     let devices = match load_devices_configs() {
         Ok(configs) => configs,
@@ -69,15 +109,15 @@ fn main() -> zbus::Result<()> {
     let mut battery_cache = BatteryCache::new();
     let mut last_battery_refresh = Instant::now();
 
-    println!("[{}] Monitoring Bluetooth devices connections...", timestamp());
-    println!("[{}] [Battery Cache] Initialized with 15-minute timeout", timestamp());
-    println!("[{}] [Battery Refresh] Periodic refresh enabled (interval: {} minutes)", timestamp(), BATTERY_REFRESH_INTERVAL.as_secs() / 60);
+    log!("Monitoring Bluetooth devices connections...");
+    log_verbose!("[Battery Cache] Initialized with 15-minute timeout");
+    log!("[Battery Refresh] Periodic refresh enabled (interval: {} minutes)", BATTERY_REFRESH_INTERVAL.as_secs() / 60);
 
     // Main event loop to monitor device connections
     loop {
         // Periodic battery refresh for connected devices (parallel using threads)
         if last_battery_refresh.elapsed() >= BATTERY_REFRESH_INTERVAL {
-            println!("[{}] [Battery Refresh] Starting periodic battery refresh for connected devices (parallel)", timestamp());
+            log!("[Battery Refresh] Starting periodic battery refresh for connected devices");
 
             // Collect connected devices first
             let mut connected_devices = Vec::new();
@@ -121,7 +161,7 @@ fn main() -> zbus::Result<()> {
             }
 
             last_battery_refresh = Instant::now();
-            println!("[{}] [Battery Refresh] Periodic refresh completed", timestamp());
+            log!("[Battery Refresh] Completed");
         }
         for kb in &devices {
             let device_path = format!("/org/bluez/hci0/dev_{}", kb.mac.replace(':', "_"));
@@ -176,7 +216,7 @@ fn main() -> zbus::Result<()> {
                         format!("{}/.scripts/keyboard-google-ai-off.jpeg", home_dir)
                     };
 
-                    println!("[{}] [Device] {}", timestamp(), msg_text);
+                    log!("[Device] {}", msg_text);
 
                     let timeout_ms = if connected { 500 } else { 1800 };
 
