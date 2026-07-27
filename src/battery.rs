@@ -13,6 +13,12 @@ fn is_verbose() -> bool {
     crate::is_verbose()
 }
 
+macro_rules! log {
+    ($($arg:tt)*) => {
+        eprintln!("[{}] {}", timestamp(), format!($($arg)*))
+    };
+}
+
 /// Log verbose message (only shown with --verbose flag) - outputs to stderr
 macro_rules! log_verbose {
     ($($arg:tt)*) => {
@@ -25,7 +31,7 @@ macro_rules! log_verbose {
 /// Cache timeout duration - 15 minutes
 pub const BATTERY_CACHE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
-/// Battery refresh interval for connected devices - 15 minutes
+/// Battery refresh interval for connected devices
 pub const BATTERY_REFRESH_INTERVAL: Duration = Duration::from_secs(2 * 60);
 
 /// Battery information for a device
@@ -67,8 +73,31 @@ impl BatteryCache {
     }
 
     /// Update battery percentage for a device
-    pub fn update(&mut self, mac: String, percentage: u8) {
-        log_verbose!("[Battery Cache] Updated {} -> {}%", mac, percentage);
+    pub fn update(&mut self, mac: String, name: &str, percentage: u8) {
+        // Check if percentage has changed from previous value
+        let is_changed = self
+            .cache
+            .get(&mac)
+            .map(|old_info| old_info.percentage != percentage)
+            .unwrap_or(true); // Consider it changed if no previous value exists
+
+        if is_changed {
+            // Print with yellow background for changed values
+            log!(
+                "\x1b[93m[Battery Cache] Updated {} -> {:3}% ({})\x1b[0m",
+                mac,
+                percentage,
+                name
+            );
+        } else {
+            log!(
+                "[Battery Cache] Updated {} -> {:3}% ({})",
+                mac,
+                percentage,
+                name
+            );
+        }
+
         self.cache.insert(
             mac,
             BatteryInfo {
@@ -104,7 +133,11 @@ pub fn query_battery_percentage(
     for (attempt, &delay) in retry_delays.iter().enumerate() {
         if delay > 0 {
             if attempt == 1 {
-                log_verbose!("[Battery] {} ({}) waiting for Battery1 interface...", device_name, mac);
+                log_verbose!(
+                    "[Battery] {} ({}) waiting for Battery1 interface...",
+                    device_name,
+                    mac
+                );
             }
             std::thread::sleep(std::time::Duration::from_millis(delay));
         }
@@ -117,11 +150,16 @@ pub fn query_battery_percentage(
         ) {
             if let Ok(percentage) = battery_proxy.get_property::<u8>("Percentage") {
                 if attempt > 0 {
-                    log_verbose!("[Battery] Battery1 interface became available after {}ms", delay);
+                    log_verbose!(
+                        "[Battery] Battery1 interface became available after {}ms",
+                        delay
+                    );
                 }
                 log_verbose!(
                     "[Battery] {} ({}) battery level: {}% (via Battery1)",
-                    device_name, mac, percentage
+                    device_name,
+                    mac,
+                    percentage
                 );
                 return Some(percentage);
             }
@@ -140,7 +178,9 @@ pub fn query_battery_percentage(
         if let Ok(percentage) = device_proxy.get_property::<u8>("Percentage") {
             log_verbose!(
                 "[Battery] {} ({}) battery level: {}% (via Device1.Percentage)",
-                device_name, mac, percentage
+                device_name,
+                mac,
+                percentage
             );
             return Some(percentage);
         }
@@ -148,7 +188,8 @@ pub fn query_battery_percentage(
 
     log_verbose!(
         "[Battery] {} ({}) does not expose battery information via BlueZ",
-        device_name, mac
+        device_name,
+        mac
     );
     None
 }

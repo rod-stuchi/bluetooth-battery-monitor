@@ -4,8 +4,11 @@ build:
 release:
     cargo build --release
 
-run:
+run: build
     ./target/debug/keyboard-bluetooth-monitor
+
+run-waybar:
+    ./target/debug/keyboard-bluetooth-monitor --waybar
 
 runr:
     ./target/release/keyboard-bluetooth-monitor

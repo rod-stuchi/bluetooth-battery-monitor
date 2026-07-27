@@ -1,6 +1,6 @@
 # Keyboard Bluetooth Monitor
 
-A Rust-based Bluetooth device monitor that tracks connection status for configured devices (keyboards, mice, etc.) and provides desktop notifications with battery percentage information on Linux/Wayland systems.
+A Rust-based Bluetooth device monitor that tracks connection status for configured devices (keyboards, mice, etc.) and provides desktop notifications with battery percentage information on Linux/Wayland systems. Features Waybar integration with JSON output for status bar display.
 
 ## Features
 
@@ -8,8 +8,12 @@ A Rust-based Bluetooth device monitor that tracks connection status for configur
 - 🔋 **Battery Percentage Display** - Shows battery level in notifications (when supported by device)
 - 💾 **Smart Caching** - 15-minute battery cache to minimize D-Bus queries
 - 🔔 **Desktop Notifications** - Uses notify-send with custom icons and dunst integration
-- 🎯 **Waybar Integration** - Automatically refreshes waybar on device state changes
-- ⚙️ **Configuration-Driven** - Easy YAML-based device management
+- 📊 **Waybar Integration** - JSON output with Pango markup for status bar display
+- 🔄 **Device Cycling** - Automatically cycles through multiple devices of the same type
+- 🧵 **Parallel Battery Queries** - Multi-threaded battery updates for better performance
+- 🔌 **Unix Socket IPC** - Client-server architecture for efficient status queries
+- ⚙️ **Configuration-Driven** - Easy YAML-based device management with Nerd Font icons
+- 🔍 **Verbose Logging** - Optional detailed logging with `--verbose` flag
 
 ## Requirements
 
@@ -63,20 +67,33 @@ Create a `devices.yaml` file in the project root directory with your Bluetooth d
 devices:
   - mac: "AA:BB:CC:DD:EE:FF"
     name: "My Wireless Keyboard"
+    shortname: "KB1"
+    icon: "⌨"  # Nerd Font icon
     type: keyboard
   - mac: "11:22:33:44:55:66"
     name: "Office Keyboard"
+    shortname: "KB2"
+    icon: ""  # Nerd Font alternative
     type: keyboard
   - mac: "99:88:77:66:55:44"
     name: "Bluetooth Mouse"
+    shortname: "Mouse"
+    icon: ""  # Nerd Font mouse icon
     type: mouse
+  - mac: "77:88:99:AA:BB:CC"
+    name: "Wireless Earbuds"
+    shortname: "Buds"
+    icon: ""  # Nerd Font headphone icon
+    type: earphone
 ```
 
 ### Configuration Fields
 
 - **mac**: Bluetooth MAC address in `XX:XX:XX:XX:XX:XX` format (required)
 - **name**: Friendly device name for notifications (required)
-- **type**: Device type (optional, for organization only)
+- **shortname**: Short display name for status bar (required, keep it concise 3-5 chars)
+- **icon**: Nerd Font icon character for the device (required, see [Nerd Fonts](https://www.nerdfonts.com/cheat-sheet))
+- **type**: Device type for grouping (required: `keyboard`, `mouse`, `earphone`, etc.)
 
 ### Finding Your Device MAC Address
 
@@ -92,7 +109,9 @@ just run-inspect <MAC_ADDRESS>
 
 ## Usage
 
-### Running the Monitor
+### Server Mode (Default)
+
+Run the monitor as a server to track device connections and serve status via Unix socket:
 
 Using just (recommended):
 ```bash
@@ -104,14 +123,80 @@ Or directly:
 ./target/debug/keyboard-bluetooth-monitor
 ```
 
-The application will:
+With verbose logging:
+```bash
+./target/debug/keyboard-bluetooth-monitor --verbose
+# or
+./target/debug/keyboard-bluetooth-monitor -v
+```
+
+The server will:
 1. Load configured devices from `devices.yaml`
 2. Monitor connection status every 500ms
-3. Send notifications on state changes
+3. Send desktop notifications on state changes
 4. Display battery percentage (if available)
-5. Trigger waybar refresh signals
+5. Start Unix socket server on `/tmp/keyboard-bluetooth-monitor.sock`
+6. Cycle through devices every 2 seconds (for multiple devices of same type)
+7. Refresh battery info every 15 minutes
 
-### Example Notification
+### Client Mode (Waybar Integration)
+
+Run in client mode to continuously output JSON status (updates every second):
+
+```bash
+./target/debug/keyboard-bluetooth-monitor --waybar
+```
+
+The client will continuously output JSON to stdout, one line per second, until terminated.
+
+**Example JSON output:**
+```json
+{"text":"<span weight=\"bold\" foreground=\"#FFFFFF\">󰌌 </span> Logi 85% | <span weight=\"bold\" foreground=\"#FFFFFF\">󰍽 </span> Logi 100%","alt":"","tooltip":"󰌌  ✓ Logitech K380s (85%)\n󰍽  ✓ Logitech M720 Triathlon (100%)","class":""}
+```
+
+**Disconnected device (faded):**
+```json
+{"text":"<span alpha=\"50%\">󰌌  Logi</span> | <span weight=\"bold\" foreground=\"#FFFFFF\">󰍽 </span> Logi 100%","alt":"","tooltip":"󰌌  ✗ Logitech K380s (disconnected)\n󰍽  ✓ Logitech M720 Triathlon (100%)","class":""}
+```
+
+### Waybar Configuration
+
+Add to your `~/.config/waybar/config`:
+
+```json
+"custom/bluetooth-devices": {
+    "exec": "/path/to/keyboard-bluetooth-monitor --waybar",
+    "return-type": "json",
+    "format": "{}",
+    "tooltip": true
+}
+```
+
+**Note:** Do not set `"interval"` in the waybar config - the `--waybar` mode outputs continuously every second. Waybar will automatically update when it receives new output.
+
+Add to your `~/.config/waybar/style.css` (optional):
+
+```css
+#custom-bluetooth-devices {
+    padding: 0 10px;
+    font-family: "FiraCode Nerd Font";
+}
+```
+
+### Output Format
+
+The Waybar output uses Pango markup:
+- **Connected devices**: Bright white bold icons + normal text + battery percentage
+- **Disconnected devices**: 50% alpha (faded) icon + shortname, no battery
+- **Multiple devices of same type**: Automatically cycles every 2 seconds
+- **Grouping**: Devices grouped by type, separated by `|`
+
+Example display:
+```
+⌨ KB1 85% | 🖱 Mouse 100% | 🎧 Buds 95%
+```
+
+### Desktop Notifications
 
 When a device connects:
 ```
@@ -139,9 +224,11 @@ just run-inspect <MAC>  # Inspect device properties
 
 ```
 src/
-├── main.rs            # Main application logic
+├── main.rs            # Main application logic and server/client modes
 ├── battery.rs         # Battery querying and caching
-└── notification.rs    # Notification system
+├── notification.rs    # Notification system (notify-send, waybar)
+├── status.rs          # Device state management and JSON formatting
+└── ipc.rs             # Unix socket IPC (server/client communication)
 ```
 
 ## Troubleshooting
@@ -181,27 +268,88 @@ src/
 2. Check dunst or your notification daemon is running
 3. Verify icon paths exist (or remove icon references)
 
+### Waybar Not Showing Devices
+
+1. **Check server is running:**
+   ```bash
+   ps aux | grep keyboard-bluetooth-monitor
+   ```
+   You should see two processes: one for the server (no flags) and one for waybar client (`--waybar`)
+
+2. **Test waybar client manually:**
+   ```bash
+   ./target/debug/keyboard-bluetooth-monitor --waybar
+   ```
+   You should see JSON output every second. Press Ctrl+C to stop.
+
+3. **Test Unix socket manually:**
+   ```bash
+   echo "GET" | nc -U /tmp/keyboard-bluetooth-monitor.sock
+   ```
+
+4. **Check socket exists:**
+   ```bash
+   ls -la /tmp/keyboard-bluetooth-monitor.sock
+   ```
+
+5. **Verify devices.yaml has all required fields** (shortname, icon, type)
+
+6. **Check waybar logs:**
+   ```bash
+   journalctl --user -u waybar -f
+   ```
+
 ## Logging
 
-The application provides detailed logs:
+All logs are written to **stderr** (stdout is reserved for JSON output in client mode).
 
-- `[Battery]` - Battery query operations
-- `[Battery Cache]` - Cache updates and removals
+### Log Levels
+
+**Default logging** (stderr):
+- `[Battery Refresh]` - Periodic refresh start/completion
 - `[Device]` - Connection state changes
+- `[IPC]` - Unix socket server events
 
-Example output:
+**Verbose logging** (`--verbose` flag, stderr):
+- `[Battery Cache]` - Cache updates and removals
+- `[Battery]` - Battery query operations and details
+
+### Example Output
+
+**Normal mode:**
 ```
-Loaded 3 devices(s) from configuration:
-  - My Wireless Keyboard (AA:BB:CC:DD:EE:FF)
-  - Office Keyboard (11:22:33:44:55:66)
-  - Bluetooth Mouse (99:88:77:66:55:44)
-Monitoring Bluetooth devices connections...
-[Battery Cache] Initialized with 15-minute timeout
-[Battery] My Wireless Keyboard (AA:BB:CC:DD:EE:FF) waiting for Battery1 interface...
-[Battery] Battery1 interface became available after 1000ms
-[Battery] My Wireless Keyboard (AA:BB:CC:DD:EE:FF) battery level: 100% (via Battery1)
-[Battery Cache] Updated AA:BB:CC:DD:EE:FF -> 100%
-[Device] My Wireless Keyboard Connected! (Battery: 100%)
+[2025-10-31 14:23:15] Monitoring Bluetooth devices connections...
+[2025-10-31 14:23:15] [Battery Refresh] Periodic refresh enabled (interval: 15 minutes)
+[2025-10-31 14:25:30] [Device] My Wireless Keyboard Connected! (Battery: 85%)
+[2025-10-31 14:38:30] [Battery Refresh] Starting periodic battery refresh for connected devices
+[2025-10-31 14:38:32] [Battery Refresh] Completed
+```
+
+**Verbose mode** (`-v`):
+```
+[2025-10-31 14:23:15] Monitoring Bluetooth devices connections...
+[2025-10-31 14:23:15] [Battery Cache] Initialized with 15-minute timeout
+[2025-10-31 14:23:15] [Battery Refresh] Periodic refresh enabled (interval: 15 minutes)
+[2025-10-31 14:25:30] [Battery] My Wireless Keyboard (AA:BB:CC:DD:EE:FF) waiting for Battery1 interface...
+[2025-10-31 14:25:31] [Battery] Battery1 interface became available after 1000ms
+[2025-10-31 14:25:31] [Battery] My Wireless Keyboard (AA:BB:CC:DD:EE:FF) battery level: 85% (via Battery1)
+[2025-10-31 14:25:31] [Battery Cache] Updated AA:BB:CC:DD:EE:FF -> 85%
+[2025-10-31 14:25:31] [Device] My Wireless Keyboard Connected! (Battery: 85%)
+```
+
+### Redirecting Logs
+
+Since logs go to stderr, you can easily redirect them:
+
+```bash
+# Redirect logs to file, keep JSON output on stdout
+./target/debug/keyboard-bluetooth-monitor 2> monitor.log
+
+# Suppress logs (quiet mode)
+./target/debug/keyboard-bluetooth-monitor 2>/dev/null
+
+# Separate logs and output
+./target/debug/keyboard-bluetooth-monitor --waybar > status.json 2> logs.txt
 ```
 
 ## License

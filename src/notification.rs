@@ -6,8 +6,10 @@ use std::process::Command;
 /// * `title` - The notification title/message
 /// * `icon_path` - Path to the icon file
 /// * `timeout_ms` - Notification timeout in milliseconds
-pub fn send_notification(title: &str, icon_path: &str, timeout_ms: u32) {
+pub fn send_notification(title: &str, body: &str, icon_path: &str, timeout_ms: u32) {
     Command::new("notify-send")
+        .arg("--app-name")
+        .arg("bluetooth-battery-monitor")
         .arg("-u")
         .arg("low")
         .arg("-i")
@@ -17,6 +19,7 @@ pub fn send_notification(title: &str, icon_path: &str, timeout_ms: u32) {
         .arg("-h")
         .arg("string:x-dunst-stack-tag:wireless-keyboard")
         .arg(title)
+        .arg(body)
         .spawn()
         .expect("Failed to execute notify-send");
 }
