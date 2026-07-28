@@ -14,6 +14,8 @@ A Rust-based Bluetooth device monitor that tracks connection status for configur
 - 🔌 **Unix Socket IPC** - Client-server architecture for efficient status queries
 - ⚙️ **Configuration-Driven** - Easy YAML-based device management with Nerd Font icons
 - 🔍 **Verbose Logging** - Optional detailed logging with `--verbose` flag
+- 🖱️ **On-Demand Refresh** - Send `SIGUSR1` to refresh connected-device batteries immediately
+- 🏷️ **Release Build Numbers** - Embeds a locally incrementing build number in release binaries
 
 ## Requirements
 
@@ -50,6 +52,17 @@ cd keyboard-bluetooth-monitor
 ```bash
 cargo build --release
 ```
+
+Each release-profile Cargo invocation increments the local `.build-number`
+counter, including repeated builds where no source files changed. The counter is
+not committed and is embedded alongside the package version:
+
+```bash
+./target/release/keyboard-bluetooth-monitor --version
+# keyboard-bluetooth-monitor 0.1.0+build.1
+```
+
+Debug builds use the current counter without incrementing it.
 
 3. Set up notification icons (optional):
 ```bash
@@ -139,6 +152,23 @@ The server will:
 6. Cycle through devices every 2 seconds (for multiple devices of same type)
 7. Refresh battery info every 15 minutes
 
+### Refresh Battery Data on Demand
+
+The server writes its process ID to
+`${XDG_RUNTIME_DIR}/keyboard-bluetooth-monitor.pid`, or to
+`/tmp/keyboard-bluetooth-monitor.pid` when `XDG_RUNTIME_DIR` is unavailable.
+Send `SIGUSR1` to that process to immediately query fresh battery data for all
+connected configured devices:
+
+```bash
+pid_file="${XDG_RUNTIME_DIR:-/tmp}/keyboard-bluetooth-monitor.pid"
+kill -USR1 "$(cat "$pid_file")"
+```
+
+Disconnected devices are skipped. If a battery query fails, the last known
+value remains displayed. Every `SIGUSR1` delivered to the server is logged;
+multiple pending signals may be combined into one battery refresh.
+
 ### Client Mode (Waybar Integration)
 
 Run in client mode to continuously output JSON status (updates every second):
@@ -168,7 +198,8 @@ Add to your `~/.config/waybar/config`:
     "exec": "/path/to/keyboard-bluetooth-monitor --waybar",
     "return-type": "json",
     "format": "{}",
-    "tooltip": true
+    "tooltip": true,
+    "on-click": "sh -c 'pid_file=\"${XDG_RUNTIME_DIR:-/tmp}/keyboard-bluetooth-monitor.pid\"; test -r \"$pid_file\" && kill -USR1 \"$(cat \"$pid_file\")\"'"
 }
 ```
 

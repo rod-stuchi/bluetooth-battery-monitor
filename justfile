@@ -13,6 +13,18 @@ run-waybar:
 runr:
     ./target/release/keyboard-bluetooth-monitor
 
+refresh:
+    pid_file="${XDG_RUNTIME_DIR:-/tmp}/keyboard-bluetooth-monitor.pid"; test -r "$pid_file" && kill -USR1 "$(cat "$pid_file")"
+
+daemon-reload:
+    systemctl --user daemon-reload
+
+restart-service:
+    systemctl --user restart bluetooth-battery-monitor.service
+
+logs:
+    journalctl --follow --user-unit bluetooth-battery-monitor.service
+
 inspect:
     cargo build --bin inspect_device
 

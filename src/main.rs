@@ -9,12 +9,15 @@ use clap::Parser;
 use ipc::{query_status, start_server};
 use notification::{send_notification, trigger_waybar_refresh};
 use serde::{Deserialize, Serialize};
+use signal_hook::consts::SIGUSR1;
+use signal_hook::iterator::Signals;
 use status::StatusManager;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,6 +25,8 @@ use zbus::blocking::Connection;
 
 /// Global verbose flag
 static VERBOSE: OnceLock<bool> = OnceLock::new();
+
+const APP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+build.", env!("BUILD_NUMBER"));
 
 /// Check if verbose mode is enabled
 pub fn is_verbose() -> bool {
@@ -32,6 +37,7 @@ pub fn is_verbose() -> bool {
 #[derive(Parser, Debug)]
 #[command(name = "keyboard-bluetooth-monitor")]
 #[command(about = "Monitor Bluetooth device connections and battery levels", long_about = None)]
+#[command(version = APP_VERSION)]
 struct Args {
     /// Enable verbose logging
     #[arg(short, long)]
@@ -78,6 +84,74 @@ struct DeviceConfig {
 #[derive(Debug, Deserialize, Serialize)]
 struct DevicesConfig {
     devices: Vec<DeviceConfig>,
+}
+
+#[derive(Clone, Copy)]
+enum BatteryRefreshTrigger {
+    Periodic,
+    Signal,
+}
+
+impl BatteryRefreshTrigger {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Periodic => "periodic timer",
+            Self::Signal => "SIGUSR1",
+        }
+    }
+}
+
+struct PidFile {
+    path: PathBuf,
+    pid: u32,
+}
+
+impl PidFile {
+    fn create() -> Result<Self, Box<dyn std::error::Error>> {
+        let path = runtime_pid_path();
+        let pid = std::process::id();
+        fs::write(&path, format!("{pid}\n"))
+            .map_err(|e| format!("Failed to write PID file {}: {e}", path.display()))?;
+        Ok(Self { path, pid })
+    }
+}
+
+impl Drop for PidFile {
+    fn drop(&mut self) {
+        let owns_file = fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|contents| contents.trim().parse::<u32>().ok())
+            == Some(self.pid);
+
+        if owns_file {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn runtime_pid_path() -> PathBuf {
+    runtime_pid_path_from(env::var_os("XDG_RUNTIME_DIR"))
+}
+
+fn runtime_pid_path_from(runtime_dir: Option<std::ffi::OsString>) -> PathBuf {
+    runtime_dir
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("keyboard-bluetooth-monitor.pid")
+}
+
+fn select_refresh_trigger(
+    signal_requested: bool,
+    periodic_due: bool,
+) -> Option<BatteryRefreshTrigger> {
+    if signal_requested {
+        Some(BatteryRefreshTrigger::Signal)
+    } else if periodic_due {
+        Some(BatteryRefreshTrigger::Periodic)
+    } else {
+        None
+    }
 }
 
 /// Resolve the path to the devices configuration file.
@@ -165,6 +239,23 @@ fn run_server_mode() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
 
+    let refresh_requested = Arc::new(AtomicBool::new(false));
+    let mut signals = Signals::new([SIGUSR1])?;
+    {
+        let refresh_requested = Arc::clone(&refresh_requested);
+        thread::spawn(move || {
+            for _ in signals.forever() {
+                log!("[Signal] Received SIGUSR1; battery refresh requested");
+                refresh_requested.store(true, Ordering::Release);
+            }
+        });
+    }
+    let pid_file = PidFile::create()?;
+    log!(
+        "[Signal] Send SIGUSR1 to PID {} to refresh battery data",
+        pid_file.pid
+    );
+
     println!("Loaded {} devices(s) from configuration:", devices.len());
     for kb in &devices {
         println!("  - {} ({})", kb.name, kb.mac);
@@ -205,6 +296,7 @@ fn run_server_mode() -> Result<(), Box<dyn std::error::Error>> {
     let mut battery_cache = BatteryCache::new();
     let mut last_battery_refresh = Instant::now();
 
+    log!("Starting keyboard-bluetooth-monitor {APP_VERSION}");
     log!("Monitoring Bluetooth devices connections...");
     log_verbose!("[Battery Cache] Initialized with 15-minute timeout");
     log!(
@@ -214,66 +306,17 @@ fn run_server_mode() -> Result<(), Box<dyn std::error::Error>> {
 
     // Main event loop to monitor device connections
     loop {
-        // Periodic battery refresh for connected devices (parallel using threads)
-        if last_battery_refresh.elapsed() >= BATTERY_REFRESH_INTERVAL {
-            // log!("[Battery Refresh] Starting periodic battery refresh for connected devices");
-
-            // Collect connected devices first
-            let mut connected_devices = Vec::new();
-            for kb in &devices {
-                let device_path = format!("/org/bluez/hci0/dev_{}", kb.mac.replace(':', "_"));
-                if let Ok(device_proxy) = zbus::blocking::Proxy::new(
-                    &connection,
-                    "org.bluez",
-                    device_path,
-                    "org.bluez.Device1",
-                ) {
-                    if let Ok(connected) = device_proxy.get_property::<bool>("Connected") {
-                        if connected {
-                            connected_devices.push(kb.clone());
-                        }
-                    }
-                }
-            }
-
-            // Spawn threads to query battery in parallel
-            let handles: Vec<_> = connected_devices
-                .into_iter()
-                .map(|device| {
-                    thread::spawn(move || {
-                        // Each thread creates its own D-Bus connection
-                        if let Ok(conn) = Connection::system() {
-                            if let Some(percentage) =
-                                query_battery_percentage(&conn, &device.mac, &device.name)
-                            {
-                                return Some((device, percentage));
-                            }
-                        }
-                        None
-                    })
-                })
-                .collect();
-
-            // Collect results and update cache + status manager
-            for handle in handles {
-                if let Ok(Some((device, percentage))) = handle.join() {
-                    battery_cache.update(device.mac.clone(), &device.name, percentage);
-
-                    // Update status manager
-                    status_manager.update_device(
-                        device.mac,
-                        device.name,
-                        device.shortname,
-                        device.icon,
-                        device.device_type,
-                        true, // connected
-                        Some(percentage),
-                    );
-                }
-            }
-
+        let signal_requested = refresh_requested.swap(false, Ordering::Acquire);
+        let periodic_due = last_battery_refresh.elapsed() >= BATTERY_REFRESH_INTERVAL;
+        if let Some(trigger) = select_refresh_trigger(signal_requested, periodic_due) {
+            refresh_connected_batteries(
+                &devices,
+                &connection,
+                &status_manager,
+                &mut battery_cache,
+                trigger,
+            );
             last_battery_refresh = Instant::now();
-            // log!("[Battery Refresh] Completed");
         }
         for kb in &devices {
             let device_path = format!("/org/bluez/hci0/dev_{}", kb.mac.replace(':', "_"));
@@ -371,5 +414,97 @@ fn run_server_mode() -> Result<(), Box<dyn std::error::Error>> {
 
         // Sleep for a bit before checking again (polling approach)
         thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn refresh_connected_batteries(
+    devices: &[DeviceConfig],
+    connection: &Connection,
+    status_manager: &StatusManager,
+    battery_cache: &mut BatteryCache,
+    trigger: BatteryRefreshTrigger,
+) {
+    log!(
+        "[Battery Refresh] Starting refresh for connected devices (trigger: {})",
+        trigger.label()
+    );
+
+    let connected_devices: Vec<_> = devices
+        .iter()
+        .filter(|device| {
+            let device_path = format!("/org/bluez/hci0/dev_{}", device.mac.replace(':', "_"));
+            zbus::blocking::Proxy::new(connection, "org.bluez", device_path, "org.bluez.Device1")
+                .and_then(|proxy| proxy.get_property::<bool>("Connected"))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+
+    let handles: Vec<_> = connected_devices
+        .into_iter()
+        .map(|device| {
+            thread::spawn(move || {
+                let conn = Connection::system().ok()?;
+                let percentage = query_battery_percentage(&conn, &device.mac, &device.name)?;
+                Some((device, percentage))
+            })
+        })
+        .collect();
+
+    for handle in handles {
+        if let Ok(Some((device, percentage))) = handle.join() {
+            battery_cache.update(device.mac.clone(), &device.name, percentage);
+            status_manager.update_device(
+                device.mac,
+                device.name,
+                device.shortname,
+                device.icon,
+                device.device_type,
+                true,
+                Some(percentage),
+            );
+        }
+    }
+
+    log!("[Battery Refresh] Completed (trigger: {})", trigger.label());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn runtime_pid_path_uses_xdg_runtime_directory() {
+        assert_eq!(
+            runtime_pid_path_from(Some(OsString::from("/run/user/1000"))),
+            PathBuf::from("/run/user/1000/keyboard-bluetooth-monitor.pid")
+        );
+    }
+
+    #[test]
+    fn runtime_pid_path_falls_back_to_tmp() {
+        assert_eq!(
+            runtime_pid_path_from(None),
+            PathBuf::from("/tmp/keyboard-bluetooth-monitor.pid")
+        );
+    }
+
+    #[test]
+    fn signal_refresh_takes_priority_over_periodic_refresh() {
+        let trigger = select_refresh_trigger(true, true).unwrap();
+        assert!(matches!(trigger, BatteryRefreshTrigger::Signal));
+    }
+
+    #[test]
+    fn no_refresh_is_selected_when_neither_trigger_is_ready() {
+        assert!(select_refresh_trigger(false, false).is_none());
+    }
+
+    #[test]
+    fn app_version_contains_a_numeric_build_number() {
+        let (package_version, build_number) = APP_VERSION.split_once("+build.").unwrap();
+        assert_eq!(package_version, env!("CARGO_PKG_VERSION"));
+        assert!(build_number.parse::<u64>().is_ok());
     }
 }
