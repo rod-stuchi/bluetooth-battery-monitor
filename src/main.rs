@@ -189,7 +189,9 @@ fn config_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
             PathBuf::from(home).join(".config")
         }
     };
-    Ok(config_home.join("bluetooth-battery-monitor").join("devices.yaml"))
+    Ok(config_home
+        .join("bluetooth-battery-monitor")
+        .join("devices.yaml"))
 }
 
 /// Load device configurations from the YAML file.

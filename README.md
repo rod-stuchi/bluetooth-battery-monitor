@@ -16,6 +16,9 @@ A Rust-based Bluetooth device monitor that tracks connection status for configur
 - 🔍 **Verbose Logging** - Optional detailed logging with `--verbose` flag
 - 🖱️ **On-Demand Refresh** - Send `SIGUSR1` to refresh connected-device batteries immediately
 - 🏷️ **Release Build Numbers** - Embeds a locally incrementing build number in release binaries
+- 🧰 **Config Generator** - `--init` builds `devices.yaml` from the devices paired with BlueZ
+- 🪫 **Low Battery Highlight** - A device at 20% or less stands out in Waybar
+- 🚀 **One-Command Deploy** - `just deploy` installs to `~/.local/bin` and restarts the systemd service
 
 ## Requirements
 
@@ -24,6 +27,7 @@ A Rust-based Bluetooth device monitor that tracks connection status for configur
 - `notify-send` (libnotify/dunst)
 - `pkill` command
 - Rust toolchain (for building)
+- [`just`](https://github.com/casey/just) (for the build and deploy recipes)
 - Waybar (optional, for status bar integration)
 
 ### BlueZ Configuration
@@ -48,9 +52,9 @@ git clone <repository-url>
 cd bluetooth-battery-monitor
 ```
 
-2. Build the project:
+2. Build and install the binary to `~/.local/bin` (make sure it is on your `PATH`):
 ```bash
-cargo build --release
+just install
 ```
 
 Each release-profile Cargo invocation increments the local `.build-number`
@@ -58,8 +62,8 @@ counter, including repeated builds where no source files changed. The counter is
 not committed and is embedded alongside the package version:
 
 ```bash
-./target/release/bluetooth-battery-monitor --version
-# bluetooth-battery-monitor 0.1.0+build.1
+bluetooth-battery-monitor --version
+# bluetooth-battery-monitor 0.1.2+build.8
 ```
 
 Debug builds use the current counter without incrementing it.
@@ -71,37 +75,6 @@ mkdir -p ~/.scripts
 # ~/.scripts/keyboard-google-ai-on.jpeg
 # ~/.scripts/keyboard-google-ai-off.jpeg
 ```
-
-### Run as a systemd user service
-
-Create `~/.config/systemd/user/bluetooth-battery-monitor.service`:
-
-```ini
-[Unit]
-Description=Bluetooth Battery Monitor (Waybar widget)
-PartOf=graphical-session.target
-After=graphical-session.target
-
-[Service]
-ExecStart=%h/.local/bin/bluetooth-battery-monitor
-Restart=on-failure
-
-[Install]
-WantedBy=graphical-session.target
-```
-
-Then deploy and enable it:
-
-```bash
-just deploy
-systemctl --user enable bluetooth-battery-monitor.service
-```
-
-`just deploy` bumps the patch version in `Cargo.toml`, builds the release
-binary, copies it to `~/.local/bin/bluetooth-battery-monitor`, reloads the
-systemd user daemon, restarts the service and checks that it is running. The
-binary is swapped in with a rename, so a running Waybar client keeps working
-during the copy.
 
 ## Configuration
 
@@ -181,6 +154,47 @@ Or inspect a connected device:
 just run-inspect <MAC_ADDRESS>
 ```
 
+## Run as a systemd user service
+
+Create `~/.config/systemd/user/bluetooth-battery-monitor.service`:
+
+```ini
+[Unit]
+Description=Bluetooth Battery Monitor (Waybar widget)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/bluetooth-battery-monitor
+ExecReload=kill -USR1 $MAINPID
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target
+```
+
+`ExecReload` makes `systemctl --user reload bluetooth-battery-monitor.service`
+refresh battery data (see [Refresh Battery Data on Demand](#refresh-battery-data-on-demand)).
+
+Start it once `devices.yaml` is in place:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now bluetooth-battery-monitor.service
+```
+
+### Updating
+
+```bash
+just deploy
+```
+
+`just deploy` bumps the patch version in `Cargo.toml`, builds the release
+binary, copies it to `~/.local/bin/bluetooth-battery-monitor`, reloads the
+systemd user daemon, restarts the service and checks that it is running. The
+binary is swapped in with a rename, so a running Waybar client keeps working
+during the copy.
+
 ## Usage
 
 ### Server Mode (Default)
@@ -205,13 +219,13 @@ With verbose logging:
 ```
 
 The server will:
-1. Load configured devices from `devices.yaml`
+1. Load configured devices from `~/.config/bluetooth-battery-monitor/devices.yaml`
 2. Monitor connection status every 500ms
 3. Send desktop notifications on state changes
 4. Display battery percentage (if available)
 5. Start Unix socket server on `/tmp/bluetooth-battery-monitor.sock`
 6. Cycle through devices every 2 seconds (for multiple devices of same type)
-7. Refresh battery info every 15 minutes
+7. Refresh battery info for connected devices every 2 minutes (cached values expire after 15 minutes)
 
 ### Refresh Battery Data on Demand
 
@@ -297,15 +311,23 @@ Example display:
 
 ### Desktop Notifications
 
-When a device connects:
+Notifications have a title and the device name as the body.
+
+When a device connects (repeated for 4 seconds so it isn't missed):
 ```
-My Wireless Keyboard Connected! (Battery: 85%)
+Connected! 🔋 (85%)
+My Wireless Keyboard
 ```
 
 When a device disconnects:
 ```
-My Wireless Keyboard disconnected
+Disconnected
+My Wireless Keyboard
 ```
+
+Notifications use the app name and dunst stack tag `bluetooth-battery-monitor`,
+so each one replaces the previous one. Use that app name to match them in dunst
+rules.
 
 ## Development
 
@@ -346,10 +368,10 @@ src/
 
 2. **Enable BlueZ experimental features** (see Requirements section above)
 
-3. **Check logs** - The application logs battery query attempts:
+3. **Check logs** (`just logs`) - Run with `--verbose` to see battery query attempts:
    ```
    [Battery] My Wireless Keyboard (AA:BB:CC:DD:EE:FF) battery level: 85% (via Battery1)
-   [Battery Cache] Updated AA:BB:CC:DD:EE:FF -> 85%
+   [Battery Cache] Updated AA:BB:CC:DD:EE:FF ->  85% (My Wireless Keyboard)
    ```
 
 ### Device Not Detected
@@ -359,7 +381,9 @@ src/
    bluetoothctl info <MAC_ADDRESS>
    ```
 
-2. Verify the MAC address format in `devices.yaml` uses colons (`:`)
+2. Verify the device is in `devices.yaml` and its MAC address uses colons (`:`).
+   `bluetooth-battery-monitor --init --out` prints what BlueZ reports for your
+   paired devices, without touching your config.
 
 3. Check BlueZ is running:
    ```bash
@@ -374,15 +398,23 @@ src/
 
 ### Waybar Not Showing Devices
 
-1. **Check server is running:**
+1. **Check server is running.** If the bar shows `⚠ Server offline`, the server
+   isn't running or can't be reached:
    ```bash
-   ps aux | grep bluetooth-battery-monitor
+   systemctl --user status bluetooth-battery-monitor.service
+   just logs
    ```
-   You should see two processes: one for the server (no flags) and one for waybar client (`--waybar`)
+   A missing config is a common cause: run `bluetooth-battery-monitor --init`.
+
+   You should see two processes: one for the server (no flags) and one for the
+   waybar client (`--waybar`):
+   ```bash
+   pgrep -af bluetooth-battery-monitor
+   ```
 
 2. **Test waybar client manually:**
    ```bash
-   ./target/debug/bluetooth-battery-monitor --waybar
+   bluetooth-battery-monitor --waybar
    ```
    You should see JSON output every second. Press Ctrl+C to stop.
 
@@ -405,40 +437,48 @@ src/
 
 ## Logging
 
-All logs are written to **stderr** (stdout is reserved for JSON output in client mode).
+Logs are written to **stderr**. In client mode stdout carries only the JSON; in
+server mode stdout only gets the list of loaded devices at startup.
 
 ### Log Levels
 
 **Default logging** (stderr):
-- `[Battery Refresh]` - Periodic refresh start/completion
+- `[Battery Refresh]` - Refresh start/completion and what triggered it
+- `[Battery Cache]` - Battery level updates (highlighted in yellow when the value changed)
 - `[Device]` - Connection state changes
+- `[Signal]` - `SIGUSR1` refresh requests
 - `[IPC]` - Unix socket server events
 
 **Verbose logging** (`--verbose` flag, stderr):
-- `[Battery Cache]` - Cache updates and removals
+- `[Battery Cache]` - Cache initialization and removals
 - `[Battery]` - Battery query operations and details
 
 ### Example Output
 
 **Normal mode:**
 ```
+[2025-10-31 14:23:15] [Signal] Send SIGUSR1 to PID 12345 to refresh battery data
+[IPC] Unix socket server listening on /tmp/bluetooth-battery-monitor.sock
+[2025-10-31 14:23:15] Starting bluetooth-battery-monitor 0.1.2+build.8
 [2025-10-31 14:23:15] Monitoring Bluetooth devices connections...
-[2025-10-31 14:23:15] [Battery Refresh] Periodic refresh enabled (interval: 15 minutes)
-[2025-10-31 14:25:30] [Device] My Wireless Keyboard Connected! (Battery: 85%)
-[2025-10-31 14:38:30] [Battery Refresh] Starting periodic battery refresh for connected devices
-[2025-10-31 14:38:32] [Battery Refresh] Completed
+[2025-10-31 14:23:15] [Battery Refresh] Periodic refresh enabled (interval: 2 minutes)
+[2025-10-31 14:25:30] [Battery Cache] Updated AA:BB:CC:DD:EE:FF ->  85% (My Wireless Keyboard)
+[2025-10-31 14:25:30] [Device] Connected! 🔋 (85%) My Wireless Keyboard
+[2025-10-31 14:27:15] [Battery Refresh] Starting refresh for connected devices (trigger: periodic timer)
+[2025-10-31 14:27:17] [Battery Cache] Updated AA:BB:CC:DD:EE:FF ->  85% (My Wireless Keyboard)
+[2025-10-31 14:27:17] [Battery Refresh] Completed (trigger: periodic timer)
 ```
 
 **Verbose mode** (`-v`):
 ```
 [2025-10-31 14:23:15] Monitoring Bluetooth devices connections...
 [2025-10-31 14:23:15] [Battery Cache] Initialized with 15-minute timeout
-[2025-10-31 14:23:15] [Battery Refresh] Periodic refresh enabled (interval: 15 minutes)
+[2025-10-31 14:23:15] [Battery Refresh] Periodic refresh enabled (interval: 2 minutes)
 [2025-10-31 14:25:30] [Battery] My Wireless Keyboard (AA:BB:CC:DD:EE:FF) waiting for Battery1 interface...
 [2025-10-31 14:25:31] [Battery] Battery1 interface became available after 1000ms
 [2025-10-31 14:25:31] [Battery] My Wireless Keyboard (AA:BB:CC:DD:EE:FF) battery level: 85% (via Battery1)
-[2025-10-31 14:25:31] [Battery Cache] Updated AA:BB:CC:DD:EE:FF -> 85%
-[2025-10-31 14:25:31] [Device] My Wireless Keyboard Connected! (Battery: 85%)
+[2025-10-31 14:25:31] [Battery Cache] Updated AA:BB:CC:DD:EE:FF ->  85% (My Wireless Keyboard)
+[2025-10-31 14:25:31] [Device] Connected! 🔋 (85%) My Wireless Keyboard
 ```
 
 ### Redirecting Logs
@@ -446,14 +486,14 @@ All logs are written to **stderr** (stdout is reserved for JSON output in client
 Since logs go to stderr, you can easily redirect them:
 
 ```bash
-# Redirect logs to file, keep JSON output on stdout
-./target/debug/bluetooth-battery-monitor 2> monitor.log
+# Server: send logs to a file
+bluetooth-battery-monitor 2> monitor.log
 
-# Suppress logs (quiet mode)
-./target/debug/bluetooth-battery-monitor 2>/dev/null
+# Server: suppress logs
+bluetooth-battery-monitor 2>/dev/null
 
-# Separate logs and output
-./target/debug/bluetooth-battery-monitor --waybar > status.json 2> logs.txt
+# Client: JSON to one file, errors to another
+bluetooth-battery-monitor --waybar > status.json 2> logs.txt
 ```
 
 ## License

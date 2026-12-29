@@ -44,7 +44,10 @@ pub fn start_server(status_manager: Arc<StatusManager>) -> std::io::Result<()> {
 }
 
 /// Handle client connection
-fn handle_client(mut stream: UnixStream, status_manager: Arc<StatusManager>) -> std::io::Result<()> {
+fn handle_client(
+    mut stream: UnixStream,
+    status_manager: Arc<StatusManager>,
+) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
 

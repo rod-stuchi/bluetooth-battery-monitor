@@ -11,6 +11,10 @@ target/
 # More information here https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html
 Cargo.lock
 
+# Personal device configs with real MAC addresses
+# (the app reads ~/.config/bluetooth-battery-monitor/devices.yaml)
+/devices.yaml*
+
 # Local release build counter
 .build-number
 .build-number.tmp-*

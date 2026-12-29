@@ -32,8 +32,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             // List some common properties
             let properties = vec![
-                "Name", "Alias", "Address", "Connected", "Paired",
-                "Trusted", "RSSI", "TxPower", "Percentage", "Battery"
+                "Name",
+                "Alias",
+                "Address",
+                "Connected",
+                "Paired",
+                "Trusted",
+                "RSSI",
+                "TxPower",
+                "Percentage",
+                "Battery",
             ];
 
             for prop in properties {
@@ -68,7 +76,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("\n=== Introspection ===");
     println!("You can also run:");
-    println!("  dbus-send --system --print-reply --dest=org.bluez {} org.freedesktop.DBus.Introspectable.Introspect", device_path);
+    println!(
+        "  dbus-send --system --print-reply --dest=org.bluez {} org.freedesktop.DBus.Introspectable.Introspect",
+        device_path
+    );
     println!("  busctl introspect org.bluez {}", device_path);
 
     Ok(())
