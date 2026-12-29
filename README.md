@@ -74,7 +74,37 @@ mkdir -p ~/.scripts
 
 ## Configuration
 
-Create a `devices.yaml` file in the project root directory with your Bluetooth devices:
+The monitor reads `$XDG_CONFIG_HOME/bt-device-monitor/devices.yaml`, or
+`~/.config/bt-device-monitor/devices.yaml` when `XDG_CONFIG_HOME` is unset.
+
+### Generate it from your paired devices
+
+Pair your devices first (`bluetoothctl`), then let the monitor write the file:
+
+```bash
+keyboard-bluetooth-monitor --init          # write devices.yaml
+keyboard-bluetooth-monitor --init --out    # print it to stdout instead
+keyboard-bluetooth-monitor --init --force  # replace an existing devices.yaml
+```
+
+`--init` lists the devices paired with `hci0` and uses the device type BlueZ
+reports to fill in `type` and `icon`:
+
+| BlueZ device type                    | `type`     |
+|--------------------------------------|------------|
+| `input-keyboard`                     | `keyboard` |
+| `input-mouse`                        | `mouse`    |
+| `input-gaming`                       | `gamepad`  |
+| `audio-headset`, `audio-headphones`  | `earphone` |
+
+Other devices, such as phones and speakers, are written commented out so you can
+enable them by deleting the `# `. The default `shortname` is the first word of
+the device name, cut to 5 characters. Review the file before starting the
+monitor. Without `--force`, `--init` never replaces an existing file.
+
+### Write it by hand
+
+The file looks like this:
 
 ```yaml
 devices:
@@ -263,6 +293,7 @@ just run-inspect <MAC>  # Inspect device properties
 ```
 src/
 ├── main.rs            # Main application logic and server/client modes
+├── init.rs            # --init: generate devices.yaml from paired BlueZ devices
 ├── battery.rs         # Battery querying and caching
 ├── notification.rs    # Notification system (notify-send, waybar)
 ├── status.rs          # Device state management and JSON formatting

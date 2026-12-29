@@ -1,4 +1,5 @@
 mod battery;
+mod init;
 mod ipc;
 mod notification;
 mod status;
@@ -46,6 +47,18 @@ struct Args {
     /// Run in waybar client mode (query status and exit)
     #[arg(long)]
     waybar: bool,
+
+    /// Create devices.yaml from the devices paired with BlueZ, then exit
+    #[arg(long, conflicts_with = "waybar")]
+    init: bool,
+
+    /// With --init, print the config to stdout instead of writing the file
+    #[arg(long, requires = "init")]
+    out: bool,
+
+    /// With --init, replace an existing devices.yaml
+    #[arg(long, requires = "init", conflicts_with = "out")]
+    force: bool,
 }
 
 /// Get current timestamp formatted for logging
@@ -83,7 +96,16 @@ struct DeviceConfig {
 /// Root configuration structure for the YAML file.
 #[derive(Debug, Deserialize, Serialize)]
 struct DevicesConfig {
+    /// A `devices:` key whose entries are all commented out parses as null.
+    #[serde(deserialize_with = "null_as_empty")]
     devices: Vec<DeviceConfig>,
+}
+
+fn null_as_empty<'de, D>(deserializer: D) -> Result<Vec<DeviceConfig>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Clone, Copy)]
@@ -192,8 +214,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return run_client_mode();
     }
 
+    if args.init {
+        if let Err(e) = run_init(args.out, args.force) {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     // Server mode: monitor devices
     run_server_mode()
+}
+
+/// Init mode: build devices.yaml from the paired devices, then write or print it.
+fn run_init(print_to_stdout: bool, force: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let connection = Connection::system()?;
+    let devices = init::discover_paired_devices(&connection)?;
+    if devices.is_empty() {
+        return Err("No paired devices found on hci0. Pair them with bluetoothctl first.".into());
+    }
+
+    let config = init::render_config(&devices);
+    if print_to_stdout {
+        print!("{config}");
+        return Ok(());
+    }
+
+    let path = config_path()?;
+    init::write_config(&path, &config, force)?;
+
+    let watched = devices.iter().filter(|d| init::is_recognized(d)).count();
+    let commented = devices.len() - watched;
+    eprintln!("Wrote {}", path.display());
+    eprintln!("  {watched} device(s) to watch, {commented} more commented out.");
+    if watched == 0 {
+        eprintln!(
+            "  None looked like a keyboard, mouse, gamepad or headset: uncomment the ones you want."
+        );
+    }
+    eprintln!("  Review the short names and icons, then start the monitor.");
+    Ok(())
 }
 
 /// Client mode: continuously query status from server and print JSON every second
@@ -228,14 +288,15 @@ fn run_server_mode() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => {
             eprintln!("Error loading devices configurations: {}", e);
             eprintln!(
-                "Make sure ~/.config/bt-device-monitor/devices.yaml exists with the correct format."
+                "Run `keyboard-bluetooth-monitor --init` to create it from your paired devices."
             );
             std::process::exit(1);
         }
     };
 
     if devices.is_empty() {
-        eprintln!("No devices configured in devices.yaml");
+        let path = config_path()?;
+        eprintln!("No devices configured in {}", path.display());
         std::process::exit(1);
     }
 
