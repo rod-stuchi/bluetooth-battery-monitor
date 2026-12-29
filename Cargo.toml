@@ -1,6 +1,6 @@
 [package]
 name = "bluetooth-battery-monitor"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 
 [dependencies]
@@ -11,3 +11,7 @@ serde_yml = "0.0.12"
 chrono = "0.4"
 clap = { version = "4.5", features = ["derive"] }
 signal-hook = "0.3"
+
+[dev-dependencies]
+# Tests talk to a fake notification daemon over a private socket pair.
+zbus = { version = "5.9.0", features = ["p2p"] }

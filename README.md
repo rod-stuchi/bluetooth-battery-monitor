@@ -7,7 +7,7 @@ A Rust-based Bluetooth device monitor that tracks connection status for configur
 - 🔌 **Real-time Connection Monitoring** - Tracks Bluetooth device connections via D-Bus/BlueZ
 - 🔋 **Battery Percentage Display** - Shows battery level in notifications (when supported by device)
 - 💾 **Smart Caching** - 15-minute battery cache to minimize D-Bus queries
-- 🔔 **Desktop Notifications** - Uses notify-send with custom icons and dunst integration
+- 🔔 **Desktop Notifications** - One notification per burst of connection changes, sent over D-Bus to any notification daemon
 - 📊 **Waybar Integration** - JSON output with Pango markup for status bar display
 - 🔄 **Device Cycling** - Automatically cycles through multiple devices of the same type
 - 🧵 **Parallel Battery Queries** - Multi-threaded battery updates for better performance
@@ -17,14 +17,14 @@ A Rust-based Bluetooth device monitor that tracks connection status for configur
 - 🖱️ **On-Demand Refresh** - Send `SIGUSR1` to refresh connected-device batteries immediately
 - 🏷️ **Release Build Numbers** - Embeds a locally incrementing build number in release binaries
 - 🧰 **Config Generator** - `--init` builds `devices.yaml` from the devices paired with BlueZ
-- 🪫 **Low Battery Highlight** - A device at 20% or less stands out in Waybar
+- 🪫 **Low Battery Alerts** - A device at 20% or less stands out in Waybar and raises an alert at 20%, 10% and 5%
 - 🚀 **One-Command Deploy** - `just deploy` installs to `~/.local/bin` and restarts the systemd service
 
 ## Requirements
 
 - Linux with Wayland
 - BlueZ daemon running
-- `notify-send` (libnotify/dunst)
+- A notification daemon on the session D-Bus (mako, dunst, swaync, …)
 - `pkill` command
 - Rust toolchain (for building)
 - [`just`](https://github.com/casey/just) (for the build and deploy recipes)
@@ -67,14 +67,6 @@ bluetooth-battery-monitor --version
 ```
 
 Debug builds use the current counter without incrementing it.
-
-3. Set up notification icons (optional):
-```bash
-mkdir -p ~/.scripts
-# Place your on/off icons at:
-# ~/.scripts/keyboard-google-ai-on.jpeg
-# ~/.scripts/keyboard-google-ai-off.jpeg
-```
 
 ## Configuration
 
@@ -141,6 +133,8 @@ devices:
 - **shortname**: Short display name for status bar (required, keep it concise 3-5 chars)
 - **icon**: Nerd Font icon character for the device (required, see [Nerd Fonts](https://www.nerdfonts.com/cheat-sheet))
 - **type**: Device type for grouping (required: `keyboard`, `mouse`, `earphone`, etc.)
+- **notification_icon**: Icon name or image path for this device's notifications
+  (optional; defaults to an icon for its type, see [Desktop Notifications](#desktop-notifications))
 
 ### Finding Your Device MAC Address
 
@@ -221,7 +215,7 @@ With verbose logging:
 The server will:
 1. Load configured devices from `~/.config/bluetooth-battery-monitor/devices.yaml`
 2. Monitor connection status every 500ms
-3. Send desktop notifications on state changes
+3. Send desktop notifications on state changes (the state found at startup is recorded silently)
 4. Display battery percentage (if available)
 5. Start Unix socket server on `/tmp/bluetooth-battery-monitor.sock`
 6. Cycle through devices every 2 seconds (for multiple devices of same type)
@@ -311,23 +305,46 @@ Example display:
 
 ### Desktop Notifications
 
-Notifications have a title and the device name as the body.
+Notifications go straight to the notification daemon over the session D-Bus
+(`org.freedesktop.Notifications`), with the app name `bluetooth-battery-monitor`
+for daemon rules.
 
-When a device connects (repeated for 4 seconds so it isn't missed):
+**Connection changes** share one notification. The first change shows at once;
+changes that follow while it is still on screen update it in place, so a resume
+that reconnects several devices ends up as a single list:
+
 ```
-Connected! 🔋 (85%)
-My Wireless Keyboard
+2 connected
+󰌌 Logitech K380s  95%
+󰍽 M720 Triathlon  100%
 ```
 
-When a device disconnects:
-```
-Disconnected
-My Wireless Keyboard
-```
+Disconnected devices are faded, and the title counts both (`1 connected ·
+1 disconnected`). The notification stays 4 seconds when a device connected, or
+1.8 seconds when everything listed disconnected; a click dismisses it. Devices
+that are already connected when the monitor starts are recorded without a
+notification, so restarts (including `just deploy`) stay quiet.
 
-Notifications use the app name and dunst stack tag `bluetooth-battery-monitor`,
-so each one replaces the previous one. Use that app name to match them in dunst
-rules.
+**Low battery alerts** are separate, critical-urgency notifications with a
+battery bar. A connected device alerts once each at 20%, 10% and 5%; the alert
+stays until clicked, and closes itself when the device charges above 25%.
+
+**Icons** follow the device type: `input-keyboard`, `input-mouse`,
+`audio-headphones` (`earphone`), `input-gaming` (`gamepad`), and
+`network-bluetooth` otherwise or for a mixed list. Set `notification_icon` on a
+device in `devices.yaml` to use another icon name or an image path.
+
+mako only looks icon names up in `hicolor`, so point it at your icon theme, and
+give the critical alerts their own colors:
+
+```ini
+[app-name="bluetooth-battery-monitor"]
+icon-path=/usr/share/icons/breeze-dark:/usr/share/icons/Adwaita
+
+[app-name="bluetooth-battery-monitor" urgency=critical]
+background-color=#bd2c40cc
+border-color=#741624c8
+```
 
 ## Development
 
@@ -352,7 +369,7 @@ src/
 ├── main.rs            # Main application logic and server/client modes
 ├── init.rs            # --init: generate devices.yaml from paired BlueZ devices
 ├── battery.rs         # Battery querying and caching
-├── notification.rs    # Notification system (notify-send, waybar)
+├── notification.rs    # D-Bus notifications, low battery alerts, waybar refresh
 ├── status.rs          # Device state management and JSON formatting
 └── ipc.rs             # Unix socket IPC (server/client communication)
 ```
@@ -392,9 +409,12 @@ src/
 
 ### Notifications Not Appearing
 
-1. Ensure `notify-send` is installed
-2. Check dunst or your notification daemon is running
-3. Verify icon paths exist (or remove icon references)
+1. Check a notification daemon is on the session bus:
+   ```bash
+   busctl --user status org.freedesktop.Notifications
+   ```
+2. Look for `[Notification]` errors in `just logs`
+3. Icons missing in mako: set `icon-path` (see [Desktop Notifications](#desktop-notifications))
 
 ### Waybar Not Showing Devices
 
@@ -445,7 +465,8 @@ server mode stdout only gets the list of loaded devices at startup.
 **Default logging** (stderr):
 - `[Battery Refresh]` - Refresh start/completion and what triggered it
 - `[Battery Cache]` - Battery level updates (highlighted in yellow when the value changed)
-- `[Device]` - Connection state changes
+- `[Device]` - Connection state changes, and each device's state at startup
+- `[Notification]` - Failures to reach the notification daemon
 - `[Signal]` - `SIGUSR1` refresh requests
 - `[IPC]` - Unix socket server events
 
@@ -462,8 +483,9 @@ server mode stdout only gets the list of loaded devices at startup.
 [2025-10-31 14:23:15] Starting bluetooth-battery-monitor 0.1.2+build.8
 [2025-10-31 14:23:15] Monitoring Bluetooth devices connections...
 [2025-10-31 14:23:15] [Battery Refresh] Periodic refresh enabled (interval: 2 minutes)
+[2025-10-31 14:23:15] [Device] Initially disconnected: My Wireless Keyboard
 [2025-10-31 14:25:30] [Battery Cache] Updated AA:BB:CC:DD:EE:FF ->  85% (My Wireless Keyboard)
-[2025-10-31 14:25:30] [Device] Connected! 🔋 (85%) My Wireless Keyboard
+[2025-10-31 14:25:30] [Device] Connected: My Wireless Keyboard (85%)
 [2025-10-31 14:27:15] [Battery Refresh] Starting refresh for connected devices (trigger: periodic timer)
 [2025-10-31 14:27:17] [Battery Cache] Updated AA:BB:CC:DD:EE:FF ->  85% (My Wireless Keyboard)
 [2025-10-31 14:27:17] [Battery Refresh] Completed (trigger: periodic timer)
@@ -478,7 +500,7 @@ server mode stdout only gets the list of loaded devices at startup.
 [2025-10-31 14:25:31] [Battery] Battery1 interface became available after 1000ms
 [2025-10-31 14:25:31] [Battery] My Wireless Keyboard (AA:BB:CC:DD:EE:FF) battery level: 85% (via Battery1)
 [2025-10-31 14:25:31] [Battery Cache] Updated AA:BB:CC:DD:EE:FF ->  85% (My Wireless Keyboard)
-[2025-10-31 14:25:31] [Device] Connected! 🔋 (85%) My Wireless Keyboard
+[2025-10-31 14:25:31] [Device] Connected: My Wireless Keyboard (85%)
 ```
 
 ### Redirecting Logs

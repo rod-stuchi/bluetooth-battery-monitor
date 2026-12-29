@@ -8,7 +8,7 @@ use battery::{BATTERY_REFRESH_INTERVAL, BatteryCache, query_battery_percentage};
 use chrono::Local;
 use clap::Parser;
 use ipc::{query_status, start_server};
-use notification::{send_notification, trigger_waybar_refresh};
+use notification::{DeviceChange, DeviceInfo, Notifier, icon_for_type, trigger_waybar_refresh};
 use serde::{Deserialize, Serialize};
 use signal_hook::consts::SIGUSR1;
 use signal_hook::iterator::Signals;
@@ -91,6 +91,41 @@ struct DeviceConfig {
     icon: String,      // Nerd Font icon for the device type
     #[serde(rename = "type")]
     device_type: String, // Device type: keyboard, mouse, earphone, etc.
+    /// Optional icon name or image path for notifications; defaults by type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notification_icon: Option<String>,
+}
+
+impl DeviceConfig {
+    /// What notifications show about this device.
+    fn notification_info(&self) -> DeviceInfo {
+        DeviceInfo {
+            mac: self.mac.clone(),
+            name: self.name.clone(),
+            glyph: self.icon.trim().to_string(),
+            notification_icon: self
+                .notification_icon
+                .clone()
+                .unwrap_or_else(|| icon_for_type(&self.device_type).to_string()),
+        }
+    }
+}
+
+/// How a device's connection state compares with the previous poll.
+#[derive(Debug, PartialEq)]
+enum PollOutcome {
+    /// First time the device was checked: record it without notifying.
+    Initial,
+    Changed,
+    Unchanged,
+}
+
+fn poll_outcome(previous: Option<bool>, connected: bool) -> PollOutcome {
+    match previous {
+        None => PollOutcome::Initial,
+        Some(previous) if previous != connected => PollOutcome::Changed,
+        Some(_) => PollOutcome::Unchanged,
+    }
 }
 
 /// Root configuration structure for the YAML file.
@@ -326,6 +361,7 @@ fn run_server_mode() -> Result<(), Box<dyn std::error::Error>> {
 
     // Initialize status manager
     let status_manager = Arc::new(StatusManager::new());
+    let notifier = Notifier::start();
 
     // Start Unix socket server
     start_server(Arc::clone(&status_manager))?;
@@ -377,10 +413,13 @@ fn run_server_mode() -> Result<(), Box<dyn std::error::Error>> {
                 &connection,
                 &status_manager,
                 &mut battery_cache,
+                &notifier,
                 trigger,
             );
             last_battery_refresh = Instant::now();
         }
+        let mut changes = Vec::new();
+        let mut battery_levels = Vec::new();
         for kb in &devices {
             let device_path = format!("/org/bluez/hci0/dev_{}", kb.mac.replace(':', "_"));
 
@@ -394,85 +433,75 @@ fn run_server_mode() -> Result<(), Box<dyn std::error::Error>> {
 
             // Check if the device is connected
             if let Ok(connected) = device_proxy.get_property::<bool>("Connected") {
-                let previous_state = previous_states.get(&kb.mac).copied().unwrap_or(false);
-
-                // Only notify if state has changed
-                if connected != previous_state {
-                    // Handle battery percentage
-                    let battery_percentage = if connected {
-                        // Device connected - query battery or use cache
-                        battery_cache.get(&kb.mac).or_else(|| {
-                            // Cache miss or expired - query from device
-                            let percentage =
-                                query_battery_percentage(&connection, &kb.mac, &kb.name);
-                            if let Some(pct) = percentage {
-                                battery_cache.update(kb.mac.clone(), &kb.name, pct);
-                            }
-                            percentage
-                        })
-                    } else {
-                        // Device disconnected - remove from cache
-                        battery_cache.remove(&kb.mac);
-                        None
-                    };
-
-                    // Update status manager
-                    status_manager.update_device(
-                        kb.mac.clone(),
-                        kb.name.clone(),
-                        kb.shortname.clone(),
-                        kb.icon.clone(),
-                        kb.device_type.clone(),
-                        connected,
-                        battery_percentage,
-                    );
-
-                    let battery_text = battery_percentage
-                        .map(|pct| format!(" ({:<4})", format!("{}%", pct)))
-                        .unwrap_or_default();
-
-                    let title_notify = if connected {
-                        format!("Connected! 🔋{battery_text}")
-                    } else {
-                        String::from("Disconnected")
-                    };
-
-                    let body_notify = if connected {
-                        format!("{}", kb.name)
-                    } else {
-                        format!("{}", kb.name)
-                    };
-
-                    // Determine the notification icon based on connection status.
-                    let home_dir = env::var("HOME").unwrap_or_else(|_| "/".to_string());
-                    let icon_path = if connected {
-                        format!("{}/.scripts/keyboard-google-ai-on.jpeg", home_dir)
-                    } else {
-                        format!("{}/.scripts/keyboard-google-ai-off.jpeg", home_dir)
-                    };
-
-                    log!("[Device] {} {}", title_notify, body_notify);
-
-                    let timeout_ms = if connected { 500 } else { 1800 };
-
-                    // Send desktop notification
-                    send_notification(&title_notify, &body_notify, &icon_path, timeout_ms);
-                    trigger_waybar_refresh();
-
-                    // Replicate the original script's loop for "Connected" messages.
-                    if connected {
-                        let end_time = std::time::Instant::now() + Duration::from_secs(4);
-                        while std::time::Instant::now() < end_time {
-                            send_notification(&title_notify, &body_notify, &icon_path, 500);
-                            trigger_waybar_refresh();
-                            thread::sleep(Duration::from_millis(100));
-                        }
-                    }
-
-                    // Update the previous state
-                    previous_states.insert(kb.mac.clone(), connected);
+                let outcome = poll_outcome(previous_states.get(&kb.mac).copied(), connected);
+                if outcome == PollOutcome::Unchanged {
+                    continue;
                 }
+
+                let battery_percentage = if connected {
+                    // Device connected - query battery or use cache
+                    battery_cache.get(&kb.mac).or_else(|| {
+                        // Cache miss or expired - query from device
+                        let percentage = query_battery_percentage(&connection, &kb.mac, &kb.name);
+                        if let Some(pct) = percentage {
+                            battery_cache.update(kb.mac.clone(), &kb.name, pct);
+                        }
+                        percentage
+                    })
+                } else {
+                    // Device disconnected - remove from cache
+                    battery_cache.remove(&kb.mac);
+                    None
+                };
+
+                status_manager.update_device(
+                    kb.mac.clone(),
+                    kb.name.clone(),
+                    kb.shortname.clone(),
+                    kb.icon.clone(),
+                    kb.device_type.clone(),
+                    connected,
+                    battery_percentage,
+                );
+
+                let state = if connected {
+                    "Connected"
+                } else {
+                    "Disconnected"
+                };
+                let battery_text = battery_percentage
+                    .map(|pct| format!(" ({pct}%)"))
+                    .unwrap_or_default();
+                if outcome == PollOutcome::Initial {
+                    log!(
+                        "[Device] Initially {}: {}{battery_text}",
+                        state.to_lowercase(),
+                        kb.name
+                    );
+                } else {
+                    log!("[Device] {state}: {}{battery_text}", kb.name);
+                    changes.push(DeviceChange {
+                        device: kb.notification_info(),
+                        connected,
+                        battery: battery_percentage,
+                    });
+                }
+                if let Some(pct) = battery_percentage {
+                    battery_levels.push((kb.notification_info(), pct));
+                }
+
+                previous_states.insert(kb.mac.clone(), connected);
             }
+        }
+
+        // One notification for everything that changed in this poll, then any
+        // low battery alerts, so a device connecting low shows both in order.
+        if !changes.is_empty() {
+            notifier.devices_changed(changes);
+            trigger_waybar_refresh();
+        }
+        for (device, pct) in battery_levels {
+            notifier.battery_level(device, pct);
         }
 
         // Sleep for a bit before checking again (polling approach)
@@ -485,6 +514,7 @@ fn refresh_connected_batteries(
     connection: &Connection,
     status_manager: &StatusManager,
     battery_cache: &mut BatteryCache,
+    notifier: &Notifier,
     trigger: BatteryRefreshTrigger,
 ) {
     log!(
@@ -517,6 +547,7 @@ fn refresh_connected_batteries(
     for handle in handles {
         if let Ok(Some((device, percentage))) = handle.join() {
             battery_cache.update(device.mac.clone(), &device.name, percentage);
+            notifier.battery_level(device.notification_info(), percentage);
             status_manager.update_device(
                 device.mac,
                 device.name,
@@ -562,6 +593,47 @@ mod tests {
     #[test]
     fn no_refresh_is_selected_when_neither_trigger_is_ready() {
         assert!(select_refresh_trigger(false, false).is_none());
+    }
+
+    #[test]
+    fn first_poll_records_state_without_notifying() {
+        assert_eq!(poll_outcome(None, true), PollOutcome::Initial);
+        assert_eq!(poll_outcome(None, false), PollOutcome::Initial);
+    }
+
+    #[test]
+    fn later_polls_notify_only_on_a_state_change() {
+        assert_eq!(poll_outcome(Some(false), true), PollOutcome::Changed);
+        assert_eq!(poll_outcome(Some(true), false), PollOutcome::Changed);
+        assert_eq!(poll_outcome(Some(true), true), PollOutcome::Unchanged);
+    }
+
+    #[test]
+    fn notification_icon_defaults_by_type_and_can_be_overridden() {
+        let yaml = r#"
+devices:
+  - mac: "AA:BB:CC:DD:EE:01"
+    name: "Mouse"
+    shortname: "M"
+    icon: "x "
+    type: mouse
+  - mac: "AA:BB:CC:DD:EE:02"
+    name: "Keyboard"
+    shortname: "K"
+    icon: "y "
+    type: keyboard
+    notification_icon: "/tmp/keyboard.png"
+"#;
+        let config: DevicesConfig = serde_yml::from_str(yaml).unwrap();
+        let infos: Vec<_> = config
+            .devices
+            .iter()
+            .map(DeviceConfig::notification_info)
+            .collect();
+
+        assert_eq!(infos[0].notification_icon, "input-mouse");
+        assert_eq!(infos[0].glyph, "x");
+        assert_eq!(infos[1].notification_icon, "/tmp/keyboard.png");
     }
 
     #[test]

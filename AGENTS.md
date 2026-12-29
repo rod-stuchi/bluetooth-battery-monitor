@@ -9,7 +9,7 @@ This Rust 2024 binary monitors Bluetooth devices through BlueZ/D-Bus and exposes
 - `src/battery.rs` queries and caches battery levels.
 - `src/status.rs` stores device state and formats Waybar JSON.
 - `src/ipc.rs` implements the Unix-socket server and client.
-- `src/notification.rs` wraps `notify-send` and Waybar refreshes.
+- `src/notification.rs` sends desktop notifications over D-Bus (merged connection changes, low battery alerts) and triggers Waybar refreshes.
 - `src/bin/inspect_device.rs` provides the device inspection utility.
 - `build.rs` embeds the local release build number (see `docs/rust-build.rs-script.md`).
 - `README.md` documents setup; `docs/` holds background notes.
@@ -30,7 +30,7 @@ Build artifacts belong in `target/`. Do not commit binaries, local icons, socket
 - `cargo fmt --check`: verify standard Rust formatting.
 - `cargo clippy --all-targets --all-features -- -D warnings`: the target is zero warnings. Some existing warnings predate this rule; do not add new ones.
 
-Runtime checks require Linux, BlueZ, system D-Bus, and optionally `notify-send` and Waybar.
+Runtime checks require Linux, BlueZ, system D-Bus, and optionally a notification daemon on the session D-Bus and Waybar. Notification tests use a fake daemon over a private socket, so `cargo test` never shows real notifications.
 
 ## Coding Style & Naming Conventions
 

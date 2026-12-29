@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-const LOW_BATTERY_THRESHOLD: u8 = 20;
+pub(crate) const LOW_BATTERY_THRESHOLD: u8 = 20;
 
 fn display_width(value: &str) -> usize {
     value.chars().count()
