@@ -8,7 +8,7 @@ use std::thread;
 use crate::status::StatusManager;
 
 /// Unix socket path
-pub const SOCKET_PATH: &str = "/tmp/keyboard-bluetooth-monitor.sock";
+pub const SOCKET_PATH: &str = "/tmp/bluetooth-battery-monitor.sock";
 
 /// Start Unix socket server
 pub fn start_server(status_manager: Arc<StatusManager>) -> std::io::Result<()> {

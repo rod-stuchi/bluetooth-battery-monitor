@@ -1,4 +1,4 @@
-# Keyboard Bluetooth Monitor
+# Bluetooth Battery Monitor
 
 A Rust-based Bluetooth device monitor that tracks connection status for configured devices (keyboards, mice, etc.) and provides desktop notifications with battery percentage information on Linux/Wayland systems. Features Waybar integration with JSON output for status bar display.
 
@@ -45,7 +45,7 @@ sudo systemctl restart bluetooth
 1. Clone the repository:
 ```bash
 git clone <repository-url>
-cd keyboard-bluetooth-monitor
+cd bluetooth-battery-monitor
 ```
 
 2. Build the project:
@@ -58,8 +58,8 @@ counter, including repeated builds where no source files changed. The counter is
 not committed and is embedded alongside the package version:
 
 ```bash
-./target/release/keyboard-bluetooth-monitor --version
-# keyboard-bluetooth-monitor 0.1.0+build.1
+./target/release/bluetooth-battery-monitor --version
+# bluetooth-battery-monitor 0.1.0+build.1
 ```
 
 Debug builds use the current counter without incrementing it.
@@ -72,19 +72,50 @@ mkdir -p ~/.scripts
 # ~/.scripts/keyboard-google-ai-off.jpeg
 ```
 
+### Run as a systemd user service
+
+Create `~/.config/systemd/user/bluetooth-battery-monitor.service`:
+
+```ini
+[Unit]
+Description=Bluetooth Battery Monitor (Waybar widget)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/bluetooth-battery-monitor
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target
+```
+
+Then deploy and enable it:
+
+```bash
+just deploy
+systemctl --user enable bluetooth-battery-monitor.service
+```
+
+`just deploy` bumps the patch version in `Cargo.toml`, builds the release
+binary, copies it to `~/.local/bin/bluetooth-battery-monitor`, reloads the
+systemd user daemon, restarts the service and checks that it is running. The
+binary is swapped in with a rename, so a running Waybar client keeps working
+during the copy.
+
 ## Configuration
 
-The monitor reads `$XDG_CONFIG_HOME/bt-device-monitor/devices.yaml`, or
-`~/.config/bt-device-monitor/devices.yaml` when `XDG_CONFIG_HOME` is unset.
+The monitor reads `$XDG_CONFIG_HOME/bluetooth-battery-monitor/devices.yaml`, or
+`~/.config/bluetooth-battery-monitor/devices.yaml` when `XDG_CONFIG_HOME` is unset.
 
 ### Generate it from your paired devices
 
 Pair your devices first (`bluetoothctl`), then let the monitor write the file:
 
 ```bash
-keyboard-bluetooth-monitor --init          # write devices.yaml
-keyboard-bluetooth-monitor --init --out    # print it to stdout instead
-keyboard-bluetooth-monitor --init --force  # replace an existing devices.yaml
+bluetooth-battery-monitor --init          # write devices.yaml
+bluetooth-battery-monitor --init --out    # print it to stdout instead
+bluetooth-battery-monitor --init --force  # replace an existing devices.yaml
 ```
 
 `--init` lists the devices paired with `hci0` and uses the device type BlueZ
@@ -163,14 +194,14 @@ just run
 
 Or directly:
 ```bash
-./target/debug/keyboard-bluetooth-monitor
+./target/debug/bluetooth-battery-monitor
 ```
 
 With verbose logging:
 ```bash
-./target/debug/keyboard-bluetooth-monitor --verbose
+./target/debug/bluetooth-battery-monitor --verbose
 # or
-./target/debug/keyboard-bluetooth-monitor -v
+./target/debug/bluetooth-battery-monitor -v
 ```
 
 The server will:
@@ -178,20 +209,20 @@ The server will:
 2. Monitor connection status every 500ms
 3. Send desktop notifications on state changes
 4. Display battery percentage (if available)
-5. Start Unix socket server on `/tmp/keyboard-bluetooth-monitor.sock`
+5. Start Unix socket server on `/tmp/bluetooth-battery-monitor.sock`
 6. Cycle through devices every 2 seconds (for multiple devices of same type)
 7. Refresh battery info every 15 minutes
 
 ### Refresh Battery Data on Demand
 
 The server writes its process ID to
-`${XDG_RUNTIME_DIR}/keyboard-bluetooth-monitor.pid`, or to
-`/tmp/keyboard-bluetooth-monitor.pid` when `XDG_RUNTIME_DIR` is unavailable.
+`${XDG_RUNTIME_DIR}/bluetooth-battery-monitor.pid`, or to
+`/tmp/bluetooth-battery-monitor.pid` when `XDG_RUNTIME_DIR` is unavailable.
 Send `SIGUSR1` to that process to immediately query fresh battery data for all
 connected configured devices:
 
 ```bash
-pid_file="${XDG_RUNTIME_DIR:-/tmp}/keyboard-bluetooth-monitor.pid"
+pid_file="${XDG_RUNTIME_DIR:-/tmp}/bluetooth-battery-monitor.pid"
 kill -USR1 "$(cat "$pid_file")"
 ```
 
@@ -204,7 +235,7 @@ multiple pending signals may be combined into one battery refresh.
 Run in client mode to continuously output JSON status (updates every second):
 
 ```bash
-./target/debug/keyboard-bluetooth-monitor --waybar
+./target/debug/bluetooth-battery-monitor --waybar
 ```
 
 The client will continuously output JSON to stdout, one line per second, until terminated.
@@ -230,11 +261,11 @@ Add to your `~/.config/waybar/config`:
 
 ```json
 "custom/bluetooth-devices": {
-    "exec": "/path/to/keyboard-bluetooth-monitor --waybar",
+    "exec": "$HOME/.local/bin/bluetooth-battery-monitor --waybar",
     "return-type": "json",
     "format": "{}",
     "tooltip": true,
-    "on-click": "sh -c 'pid_file=\"${XDG_RUNTIME_DIR:-/tmp}/keyboard-bluetooth-monitor.pid\"; test -r \"$pid_file\" && kill -USR1 \"$(cat \"$pid_file\")\"'"
+    "on-click": "sh -c 'pid_file=\"${XDG_RUNTIME_DIR:-/tmp}/bluetooth-battery-monitor.pid\"; test -r \"$pid_file\" && kill -USR1 \"$(cat \"$pid_file\")\"'"
 }
 ```
 
@@ -286,6 +317,10 @@ just release            # Build release version
 just run                # Run the monitor
 just inspect            # Build diagnostic tool
 just run-inspect <MAC>  # Inspect device properties
+just bump-patch         # Bump the patch version in Cargo.toml
+just install            # Build release and copy it to ~/.local/bin
+just deploy             # bump-patch + install + restart the systemd service
+just logs               # Follow the service logs
 ```
 
 ### Project Structure
@@ -341,24 +376,24 @@ src/
 
 1. **Check server is running:**
    ```bash
-   ps aux | grep keyboard-bluetooth-monitor
+   ps aux | grep bluetooth-battery-monitor
    ```
    You should see two processes: one for the server (no flags) and one for waybar client (`--waybar`)
 
 2. **Test waybar client manually:**
    ```bash
-   ./target/debug/keyboard-bluetooth-monitor --waybar
+   ./target/debug/bluetooth-battery-monitor --waybar
    ```
    You should see JSON output every second. Press Ctrl+C to stop.
 
 3. **Test Unix socket manually:**
    ```bash
-   echo "GET" | nc -U /tmp/keyboard-bluetooth-monitor.sock
+   echo "GET" | nc -U /tmp/bluetooth-battery-monitor.sock
    ```
 
 4. **Check socket exists:**
    ```bash
-   ls -la /tmp/keyboard-bluetooth-monitor.sock
+   ls -la /tmp/bluetooth-battery-monitor.sock
    ```
 
 5. **Verify devices.yaml has all required fields** (shortname, icon, type)
@@ -412,13 +447,13 @@ Since logs go to stderr, you can easily redirect them:
 
 ```bash
 # Redirect logs to file, keep JSON output on stdout
-./target/debug/keyboard-bluetooth-monitor 2> monitor.log
+./target/debug/bluetooth-battery-monitor 2> monitor.log
 
 # Suppress logs (quiet mode)
-./target/debug/keyboard-bluetooth-monitor 2>/dev/null
+./target/debug/bluetooth-battery-monitor 2>/dev/null
 
 # Separate logs and output
-./target/debug/keyboard-bluetooth-monitor --waybar > status.json 2> logs.txt
+./target/debug/bluetooth-battery-monitor --waybar > status.json 2> logs.txt
 ```
 
 ## License

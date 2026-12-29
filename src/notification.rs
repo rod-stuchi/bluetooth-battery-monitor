@@ -17,7 +17,7 @@ pub fn send_notification(title: &str, body: &str, icon_path: &str, timeout_ms: u
         .arg("-t")
         .arg(timeout_ms.to_string())
         .arg("-h")
-        .arg("string:x-dunst-stack-tag:wireless-keyboard")
+        .arg("string:x-dunst-stack-tag:bluetooth-battery-monitor")
         .arg(title)
         .arg(body)
         .spawn()

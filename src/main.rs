@@ -36,7 +36,7 @@ pub fn is_verbose() -> bool {
 
 /// CLI Arguments
 #[derive(Parser, Debug)]
-#[command(name = "keyboard-bluetooth-monitor")]
+#[command(name = "bluetooth-battery-monitor")]
 #[command(about = "Monitor Bluetooth device connections and battery levels", long_about = None)]
 #[command(version = APP_VERSION)]
 struct Args {
@@ -160,7 +160,7 @@ fn runtime_pid_path_from(runtime_dir: Option<std::ffi::OsString>) -> PathBuf {
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("keyboard-bluetooth-monitor.pid")
+        .join("bluetooth-battery-monitor.pid")
 }
 
 fn select_refresh_trigger(
@@ -178,8 +178,8 @@ fn select_refresh_trigger(
 
 /// Resolve the path to the devices configuration file.
 ///
-/// Uses `$XDG_CONFIG_HOME/bt-device-monitor/devices.yaml`, falling back to
-/// `$HOME/.config/bt-device-monitor/devices.yaml` when `XDG_CONFIG_HOME` is
+/// Uses `$XDG_CONFIG_HOME/bluetooth-battery-monitor/devices.yaml`, falling back to
+/// `$HOME/.config/bluetooth-battery-monitor/devices.yaml` when `XDG_CONFIG_HOME` is
 /// unset or empty.
 fn config_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let config_home = match env::var("XDG_CONFIG_HOME") {
@@ -189,7 +189,7 @@ fn config_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
             PathBuf::from(home).join(".config")
         }
     };
-    Ok(config_home.join("bt-device-monitor").join("devices.yaml"))
+    Ok(config_home.join("bluetooth-battery-monitor").join("devices.yaml"))
 }
 
 /// Load device configurations from the YAML file.
@@ -288,7 +288,7 @@ fn run_server_mode() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => {
             eprintln!("Error loading devices configurations: {}", e);
             eprintln!(
-                "Run `keyboard-bluetooth-monitor --init` to create it from your paired devices."
+                "Run `bluetooth-battery-monitor --init` to create it from your paired devices."
             );
             std::process::exit(1);
         }
@@ -357,7 +357,7 @@ fn run_server_mode() -> Result<(), Box<dyn std::error::Error>> {
     let mut battery_cache = BatteryCache::new();
     let mut last_battery_refresh = Instant::now();
 
-    log!("Starting keyboard-bluetooth-monitor {APP_VERSION}");
+    log!("Starting bluetooth-battery-monitor {APP_VERSION}");
     log!("Monitoring Bluetooth devices connections...");
     log_verbose!("[Battery Cache] Initialized with 15-minute timeout");
     log!(
@@ -539,7 +539,7 @@ mod tests {
     fn runtime_pid_path_uses_xdg_runtime_directory() {
         assert_eq!(
             runtime_pid_path_from(Some(OsString::from("/run/user/1000"))),
-            PathBuf::from("/run/user/1000/keyboard-bluetooth-monitor.pid")
+            PathBuf::from("/run/user/1000/bluetooth-battery-monitor.pid")
         );
     }
 
@@ -547,7 +547,7 @@ mod tests {
     fn runtime_pid_path_falls_back_to_tmp() {
         assert_eq!(
             runtime_pid_path_from(None),
-            PathBuf::from("/tmp/keyboard-bluetooth-monitor.pid")
+            PathBuf::from("/tmp/bluetooth-battery-monitor.pid")
         );
     }
 
