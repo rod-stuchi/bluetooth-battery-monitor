@@ -19,7 +19,7 @@ refresh:
 daemon-reload:
     systemctl --user daemon-reload
 
-restart-service:
+restart-service: daemon-reload
     systemctl --user restart bluetooth-battery-monitor.service
 
 logs:

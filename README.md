@@ -181,12 +181,17 @@ The client will continuously output JSON to stdout, one line per second, until t
 
 **Example JSON output:**
 ```json
-{"text":"<span weight=\"bold\" foreground=\"#FFFFFF\">󰌌 </span> Logi 85% | <span weight=\"bold\" foreground=\"#FFFFFF\">󰍽 </span> Logi 100%","alt":"","tooltip":"󰌌  ✓ Logitech K380s (85%)\n󰍽  ✓ Logitech M720 Triathlon (100%)","class":""}
+{"text":" <span weight=\"bold\">󰌌 </span> Logi  85% | <span weight=\"bold\">󰍽 </span> Logi 100% ","alt":"","tooltip":"󰌌  ✓ Logitech K380s (85%)\n󰍽  ✓ Logitech M720 Triathlon (100%)","class":""}
 ```
 
 **Disconnected device (faded):**
 ```json
-{"text":"<span alpha=\"50%\">󰌌  Logi</span> | <span weight=\"bold\" foreground=\"#FFFFFF\">󰍽 </span> Logi 100%","alt":"","tooltip":"󰌌  ✗ Logitech K380s (disconnected)\n󰍽  ✓ Logitech M720 Triathlon (100%)","class":""}
+{"text":"<span alpha=\"50%\"> 󰌌  Logi </span>| <span weight=\"bold\">󰍽 </span> Logi 100% ","alt":"","tooltip":"󰌌  ✗ Logitech K380s (disconnected)\n󰍽  ✓ Logitech M720 Triathlon (100%)","class":""}
+```
+
+**Visible device with low battery (20% or less):**
+```json
+{"text":"<span background=\"#ffd60a\" foreground=\"#000000\"> <span weight=\"bold\">󰌌 </span> Logi  20% </span>","alt":"","tooltip":"󰌌  ✓ Logitech K380s (20%)","class":""}
 ```
 
 ### Waybar Configuration
@@ -217,8 +222,10 @@ Add to your `~/.config/waybar/style.css` (optional):
 ### Output Format
 
 The Waybar output uses Pango markup:
-- **Connected devices**: Bright white bold icons + normal text + battery percentage
+- **Connected devices**: Bold icons + normal text + battery percentage
 - **Disconnected devices**: 50% alpha (faded) icon + shortname, no battery
+- **Low battery**: A visible connected device at 20% or less gets its own yellow background and black foreground
+- **Stable connected width**: Each device type reserves space for its longest configured short name and a three-digit percentage
 - **Multiple devices of same type**: Automatically cycles every 2 seconds
 - **Grouping**: Devices grouped by type, separated by `|`
 
